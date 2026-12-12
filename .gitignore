@@ -1,0 +1,14 @@
+grpp/*.grpp
+grpp/rpp.[ch]
+grpp/compare
+grpp/*.o
+grpp/run/
+__pycache__/
+/paper/
+*.tex
+*.bib
+*.bst
+*.cls
+*.sty
+*.pdf
+toc.txt

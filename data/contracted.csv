@@ -1,0 +1,13 @@
+system,source,reference,steps_ref,steps,energy_ha,force_ha_bohr,stress_bar
+iclstress,results-small/iclstress,../native-ecp-gapw/results-rome/iclstress/master-1,11,11,7.105427357601002e-14,8.200003176472848e-13,1.700005668681115e-06
+iclstress,results-small/iclstress,../native-ecp-gapw/results-rome/iclstress/master-2,11,11,9.237055564881302e-14,8.299992637628151e-13,1.700005668681115e-06
+iclstress,results-small/iclstress,../native-ecp-gapw/results-rome/iclstress/master-3,11,11,8.171241461241152e-14,8.200003176472848e-13,1.700005668681115e-06
+rn,results-small/rn,../native-ecp-gapw/results-rome/rn/master-1,8,8,5.3290705182007514e-14,2.7675703069994895e-15,
+rn,results-small/rn,../native-ecp-gapw/results-rome/rn/master-2,8,8,4.618527782440651e-14,3.3220292230001605e-15,
+rn,results-small/rn,../native-ecp-gapw/results-rome/rn/master-3,8,8,4.618527782440651e-14,2.395106073999828e-15,
+sbhfg,results-small/sbhfg,../native-ecp-gapw/results-rome/sbhfg/master-1,20,20,1.1368683772161603e-13,9.997558336749535e-14,
+sbhfg,results-small/sbhfg,../native-ecp-gapw/results-rome/sbhfg/master-2,20,20,1.1368683772161603e-13,4.9987791683747673e-14,
+sbhfg,results-small/sbhfg,../native-ecp-gapw/results-rome/sbhfg/master-3,20,20,2.842170943040401e-14,4.000133557724439e-13,
+sbh8,results-small/sbh8,../native-ecp-gapw/results-rome/sbh8/master-1,32,32,9.094947017729282e-13,4.999889391399392e-13,
+sbh8,results-small/sbh8,../native-ecp-gapw/results-rome/sbh8/master-2,32,32,4.547473508864641e-13,6.000200336586659e-13,
+sbh8,results-small/sbh8,../native-ecp-gapw/results-rome/sbh8/master-3,32,32,4.547473508864641e-13,5.000444502911705e-13,

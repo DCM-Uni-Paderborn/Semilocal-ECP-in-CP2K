@@ -1,0 +1,3 @@
+system,source,reference,steps_ref,steps,energy_ha,force_ha_bohr,stress_bar
+sbh8,results-h100-1026696/sbh8/rounded-1,results-h100-1026696/sbh8/fp64-1,2,3,6.812747415096965e-07,1.4540600001833326e-08,
+rn36,results-h100-1026696/rn36/rounded-1,results-h100-1026696/rn36/fp64-1,2,4,9.140308065980207e-08,4.1204599987283794e-12,

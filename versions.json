@@ -1,0 +1,7 @@
+{
+  "cp2k": "7088fc8961918bea52e5fd022edb0def9d8e52c0",
+  "libecpint": "1.1.0",
+  "libgrpp_examples": "6e63e88f75385b811837efbbb143b2dcd83b00e8",
+  "scalar_cuda": "12.8",
+  "grpp_cuda": "13.2"
+}

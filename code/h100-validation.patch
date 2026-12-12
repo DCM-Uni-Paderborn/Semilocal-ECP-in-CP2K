@@ -1,0 +1,83 @@
+--- a/src/core_ppl.F
++++ b/src/core_ppl.F
+@@ -165,7 +165,10 @@
+       TYPE(ecp_plan), ALLOCATABLE :: plans(:)
+       TYPE(ecp_center), ALLOCATABLE :: centers(:)
+       INTEGER :: image(3), site
+-      REAL(dp) :: atom_energy
++      REAL(dp) :: atom_energy, score, largest, total, width
++      LOGICAL :: try_cuda
++      INTEGER :: workers
++      CHARACTER(8) :: mode
+       TYPE(gth_potential_type), POINTER                  :: gth_potential
+       TYPE(gto_basis_set_p_type), DIMENSION(:), POINTER  :: basis_set_list
+       TYPE(gto_basis_set_type), POINTER                  :: basis_set_a, basis_set_b
+@@ -265,7 +268,8 @@
+ !$OMP          matrix_h, matrix_p, atomic_kind_set, qs_kind_set, particle_set, &
+ !$OMP          sab_orb, sac_ppl, nthread, ncoset, nkind, cell_to_index, &
+ !$OMP          ldsab, maxnset, maxder, ncomp, do_dR, deltaR, doat, &
+-!$OMP          maxlgto, nder, maxco, dokp, locks, natom, have_upf, plans, centers) &
++!$OMP          maxlgto, nder, maxco, dokp, locks, natom, have_upf, plans, centers, &
++!$OMP          try_cuda, mode, workers, score, total, largest, width) &
+ !$OMP PRIVATE (ikind, jkind, iatom, jatom, rab, basis_set_a, basis_set_b, &
+ !$OMP          first_sgfa, la_max, la_min, npgfa, nsgfa, sphi_a, &
+ !$OMP          zeta, first_sgfb, lb_max, lb_min, npgfb, nsetb, rpgfb, set_radius_b, sphi_b, &
+@@ -629,12 +633,36 @@
+       ! All local blocks are complete. Different centres may update the same
+       ! Hamiltonian element, but the images and their gradients are private.
+       IF (ALLOCATED(centers)) THEN
++!$OMP SINGLE
++         workers = 1
++!$       workers = omp_get_num_threads()
++         total = 0.0_dp
++         largest = 0.0_dp
++         DO katom = 1, natom
++            IF (centers(katom)%npair == 0) CYCLE
++            kkind = centers(katom)%kind
++            CALL get_qs_kind(qs_kind_set(kkind), sgp_potential=sgp_potential)
++            width = 0.0_dp
++            DO site = 1, centers(katom)%count
++               width = width + centers(katom)%sites(site)%basis%nsgf
++            END DO
++            score = ((sgp_potential%sl_lmax + 1)*width)**2
++            total = total + score
++            largest = MAX(largest,score)
++         END DO
++         score = MAX(total/workers,largest)
++         try_cuda = score >= 2097152.0_dp
++         CALL GET_ENVIRONMENT_VARIABLE("TRIAL_POLICY",mode)
++         IF (mode == 'cpu') try_cuda = .FALSE.
++         IF (mode == 'cuda') try_cuda = .TRUE.
++         WRITE(*,'(A,1X,A,1X,F18.2,1X,L1)') 'ECP_DISPATCH',TRIM(mode),score,try_cuda
++!$OMP END SINGLE
+ !$OMP DO SCHEDULE(DYNAMIC, 1)
+          DO katom = 1, natom
+             IF (centers(katom)%npair == 0) CYCLE
+             kkind = centers(katom)%kind
+             CALL get_qs_kind(qs_kind_set(kkind), sgp_potential=sgp_potential)
+-            CALL ecp_evaluate(centers(katom), plans(kkind), sgp_potential, calculate_forces, atom_energy)
++            CALL ecp_evaluate(centers(katom), plans(kkind), sgp_potential, calculate_forces, atom_energy, try_cuda)
+             IF (doat) at_thread(katom) = at_thread(katom) + atom_energy
+             IF (calculate_forces) THEN
+                DO site = 1, centers(katom)%count
+--- a/src/pseudopotentials/semilocal_ecp.F
++++ b/src/pseudopotentials/semilocal_ecp.F
+@@ -631,7 +631,8 @@
+ !> \param forces Compute the force on each basis image.
+ !> \param atom_energy Contribution to the per-atom core energy.
+ ! **************************************************************************************************
+-   SUBROUTINE ecp_evaluate(center, plan, pot, forces, atom_energy)
++   SUBROUTINE ecp_evaluate(center, plan, pot, forces, atom_energy, try_cuda)
++      LOGICAL, INTENT(IN) :: try_cuda
+       TYPE(ecp_center), INTENT(INOUT)                    :: center
+       TYPE(ecp_plan), INTENT(IN)                         :: plan
+       TYPE(sgp_potential_type), INTENT(IN)               :: pot
+@@ -700,7 +701,7 @@
+          quadrature((i - 1)*nq + 1:i*nq) = 0.5_dp*(hi - lo)*plan%w
+       END DO
+ #if defined(__OFFLOAD_CUDA)
+-      IF (offload_get_chosen_device() >= 0) THEN
++      IF (try_cuda .AND. offload_get_chosen_device() >= 0) THEN
+          IF (integrate_device(center, pot, nodes, quadrature, forces, atom_energy)) RETURN
+       END IF
+ #endif

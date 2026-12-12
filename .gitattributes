@@ -1,0 +1,4 @@
+# Preserve exact bytes in inputs, measured records and unified diffs.
+inputs/** -text -whitespace
+data/**/*.csv -text -whitespace
+code/*.patch -text -whitespace

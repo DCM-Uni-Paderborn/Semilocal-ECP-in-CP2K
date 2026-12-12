@@ -1,0 +1,1803 @@
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 0b6446a4f6..6e998fb811 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -66,6 +66,10 @@ if(CP2K_USE_CUDA
+     list(APPEND CP2K_SRCS_GPU ${CP2K_GRID_SRCS_GPU})
+   endif()
+ 
++  if(CP2K_USE_CUDA)
++    list(APPEND CP2K_SRCS_GPU ${CP2K_ECP_SRCS_CUDA})
++  endif()
++
+   if(CP2K_ENABLE_NNP_GPU)
+     list(APPEND CP2K_SRCS_GPU ${CP2K_NNP_SRCS_GPU})
+     list(APPEND CP2K_SRCS_C ${CP2K_NNP_SRCS_GPU_C})
+@@ -93,7 +97,7 @@ if(CP2K_ENABLE_CONSISTENCY_CHECKS)
+     "${CP2K_SRCS_F};${CP2K_OFFLOAD_SRCS_F};${CP2K_PROGS_F}" "*.F"
+     "${CP2K_EXCLUDED_SRCS_F}")
+   cp2k_compare_src_with_list(
+-    "${CP2K_GRID_SRCS_GPU};${CP2K_GRID_SRCS_HIP};${CP2K_DBM_SRCS_GPU};${CP2K_FFT_SRCS_GPU};${CP2K_NNP_SRCS_GPU}"
++    "${CP2K_GRID_SRCS_GPU};${CP2K_GRID_SRCS_HIP};${CP2K_DBM_SRCS_GPU};${CP2K_FFT_SRCS_GPU};${CP2K_NNP_SRCS_GPU};${CP2K_ECP_SRCS_CUDA}"
+     "*.cu"
+     "")
+   cp2k_compare_src_with_list("${CP2K_SRCS_CPP}" "*.cpp" "")
+@@ -460,6 +464,7 @@ list(
+   "xc_semilocal_unittest"
+   "skala_periodic_partition_unittest"
+   "upf_projector_integrals_unittest"
++  "semilocal_ecp_unittest"
+   "upf_local_integrals_unittest"
+   "gapw_unittest"
+   "kpoint_lattice_fft_unittest"
+@@ -512,6 +517,7 @@ add_executable(skala_periodic_partition_unittest
+                xc/skala_periodic_partition_unittest.F)
+ add_executable(upf_projector_integrals_unittest
+                pseudopotentials/upf_projector_integrals_unittest.F)
++add_executable(semilocal_ecp_unittest pseudopotentials/semilocal_ecp_unittest.F)
+ add_executable(upf_local_integrals_unittest
+                pseudopotentials/upf_local_integrals_unittest.F)
+ add_executable(gapw_unittest gapw_unittest.F)
+diff --git a/src/CMakeSources.cmake b/src/CMakeSources.cmake
+index 10245d89d9..29d72e0ad4 100644
+--- a/src/CMakeSources.cmake
++++ b/src/CMakeSources.cmake
+@@ -401,6 +401,7 @@ list(
+   kpoint_z_vector_solver.F
+   kpsym.F
+   pseudopotentials/libgrpp_integrals.F
++  pseudopotentials/semilocal_ecp.F
+   libint_2c_3c.F
+   coulomb_integral_interface.F
+   libint_wrapper.F
+@@ -1680,6 +1681,8 @@ set(CP2K_GRID_SRCS_GPU
+     grid/gpu/grid_gpu_context.cu)
+ 
+ set(CP2K_DBM_SRCS_GPU dbm/dbm_multiply_gpu_kernel.cu)
++
++set(CP2K_ECP_SRCS_CUDA pseudopotentials/semilocal_ecp_gpu.cu)
+ set(CP2K_DBM_SRCS_GPU_C dbm/dbm_multiply_opencl.c dbm/dbm_multiply_gpu.c)
+ 
+ set(CP2K_FFT_SRCS_GPU fft/gpu/fft_gpu_kernels.cu)
+@@ -1705,6 +1708,7 @@ set(CP2K_PROGS_F
+     pseudopotentials/atom_upf_unittest.F
+     xc/xc_semilocal_unittest.F
+     pseudopotentials/upf_projector_integrals_unittest.F
++    pseudopotentials/semilocal_ecp_unittest.F
+     pseudopotentials/upf_local_integrals_unittest.F
+     gapw_unittest.F
+     kpoint_lattice_fft_unittest.F
+diff --git a/src/core_ppl.F b/src/core_ppl.F
+index 5775834130..edf4d30d7c 100644
+--- a/src/core_ppl.F
++++ b/src/core_ppl.F
+@@ -51,6 +51,11 @@ MODULE core_ppl
+                                               neighbor_list_set_p_type,&
+                                               nl_set_sub_iterator,&
+                                               nl_sub_iterate
++   USE semilocal_ecp,                   ONLY: ecp_center,&
++                                              ecp_collect,&
++                                              ecp_evaluate,&
++                                              ecp_init,&
++                                              ecp_plan
+    USE upf_local_integrals,             ONLY: upf_local_init,&
+                                               upf_local_matrix,&
+                                               upf_local_ri
+@@ -157,6 +162,10 @@ CONTAINS
+       REAL(KIND=dp), DIMENSION(:, :), POINTER            :: cval_lpot, p_block, rpgfa, rpgfb, sphi_a, sphi_b, zeta, zetb
+       REAL(KIND=dp), DIMENSION(nexp_max)                 :: alpha_ppl
+       TYPE(block_p_type)                                 :: blocks(3)
++      TYPE(ecp_plan), ALLOCATABLE :: plans(:)
++      TYPE(ecp_center), ALLOCATABLE :: centers(:)
++      INTEGER :: image(3), site
++      REAL(dp) :: atom_energy
+       TYPE(gth_potential_type), POINTER                  :: gth_potential
+       TYPE(gto_basis_set_p_type), DIMENSION(:), POINTER  :: basis_set_list
+       TYPE(gto_basis_set_type), POINTER                  :: basis_set_a, basis_set_b
+@@ -226,8 +235,10 @@ CONTAINS
+       ldsab = MAX(maxco, ncoset(maxlppl), maxsgf, maxlppl)
+       ldai = ncoset(maxl + nder + 1)
+ 
+-      ALLOCATE (basis_set_list(nkind))
++      ALLOCATE (basis_set_list(nkind), plans(nkind))
+       DO ikind = 1, nkind
++         CALL get_qs_kind(qs_kind_set(ikind), sgp_potential=sgp_potential)
++         IF (ASSOCIATED(sgp_potential)) CALL ecp_init(plans(ikind), sgp_potential, maxlgto + MERGE(1, 0, calculate_forces))
+          CALL get_qs_kind(qs_kind_set(ikind), basis_set=basis_set_a, basis_type=basis_type)
+          IF (ASSOCIATED(basis_set_a)) THEN
+             basis_set_list(ikind)%gto_basis_set => basis_set_a
+@@ -243,6 +254,8 @@ CONTAINS
+       nthread = 1
+ !$    nthread = omp_get_max_threads()
+ 
++      IF (ANY(plans%ready) .AND. .NOT. do_dR) ALLOCATE (centers(natom))
++
+       ! iterator for basis/potential list
+       CALL neighbor_list_iterator_create(ap_iterator, sac_ppl, search=.TRUE., nthread=nthread)
+ 
+@@ -252,7 +265,7 @@ CONTAINS
+ !$OMP          matrix_h, matrix_p, atomic_kind_set, qs_kind_set, particle_set, &
+ !$OMP          sab_orb, sac_ppl, nthread, ncoset, nkind, cell_to_index, &
+ !$OMP          ldsab, maxnset, maxder, ncomp, do_dR, deltaR, doat, &
+-!$OMP          maxlgto, nder, maxco, dokp, locks, natom, have_upf) &
++!$OMP          maxlgto, nder, maxco, dokp, locks, natom, have_upf, plans, centers) &
+ !$OMP PRIVATE (ikind, jkind, iatom, jatom, rab, basis_set_a, basis_set_b, &
+ !$OMP          first_sgfa, la_max, la_min, npgfa, nsgfa, sphi_a, &
+ !$OMP          zeta, first_sgfb, lb_max, lb_min, npgfb, nsetb, rpgfb, set_radius_b, sphi_b, &
+@@ -265,7 +278,7 @@ CONTAINS
+ !$OMP          set_radius_a,  rpgfa, force_a, force_b, ppl_fwork, mepos, &
+ !$OMP          slot, f0, katom, ppl_work, cellind, img, ecp_local, ecp_semi_local, &
+ !$OMP          nloc, nrloc, aloc, bloc, n_local, a_local, c_local, &
+-!$OMP          slmax, npot, nrpot, apot, bpot, only_gaussians, &
++!$OMP          slmax, npot, nrpot, apot, bpot, only_gaussians, image, site, atom_energy, &
+ !$OMP          ldai, hash, hash1, hash2, iatom8, do_upf, upf_v, upf_da, upf_db, local_integral, destination) &
+ !$OMP REDUCTION (+ : pv_thread, force_thread, at_thread )
+ 
+@@ -369,8 +382,8 @@ CONTAINS
+             CALL dbcsr_get_block_p(matrix_h(i, img)%matrix, irow, icol, blocks(i)%block, found)
+             CPASSERT(found)
+          END DO
++         NULLIFY (p_block)
+          IF (calculate_forces .OR. doat) THEN
+-            NULLIFY (p_block)
+             CALL dbcsr_get_block_p(matrix_p(1, img)%matrix, irow, icol, p_block, found)
+             IF (ASSOCIATED(p_block)) THEN
+                DO iset = 1, nseta
+@@ -481,6 +494,15 @@ CONTAINS
+                   CYCLE
+                END IF
+ 
++               IF (ecp_semi_local .AND. plans(kkind)%ready .AND. .NOT. do_dR) THEN
++                  CALL get_iterator_info(ap_iterator, mepos=mepos, cell=image)
++!$                hash = MOD(katom - 1, nlock) + 1
++!$                CALL omp_set_lock(locks(hash))
++                  CALL ecp_collect(centers(katom), kkind, [iatom, jatom], cellind, image, rac, rbc, dab, &
++                                   basis_set_a, basis_set_b, blocks(1)%block, p_block)
++!$                CALL omp_unset_lock(locks(hash))
++               END IF
++
+                DO iset = 1, nseta
+                   IF (set_radius_a(iset) + ppl_radius < dac) CYCLE
+                   ncoa = npgfa(iset)*ncoset(la_max(iset))
+@@ -532,7 +554,7 @@ CONTAINS
+                            response, disp_a, disp_b)
+                      END IF
+ 
+-                     IF (ecp_semi_local) THEN
++                     IF (ecp_semi_local .AND. .NOT. plans(kkind)%ready) THEN
+ !$OMP CRITICAL(type2)
+                         IF (calculate_forces) THEN
+                            CALL libgrpp_semilocal_forces_ref(la_max(iset), la_min(iset), npgfa(iset), &
+@@ -602,6 +624,32 @@ CONTAINS
+             END DO
+          END DO
+       END DO ! slot
++!$OMP END DO
++
++      ! All local blocks are complete. Different centres may update the same
++      ! Hamiltonian element, but the images and their gradients are private.
++      IF (ALLOCATED(centers)) THEN
++!$OMP DO SCHEDULE(DYNAMIC, 1)
++         DO katom = 1, natom
++            IF (centers(katom)%npair == 0) CYCLE
++            kkind = centers(katom)%kind
++            CALL get_qs_kind(qs_kind_set(kkind), sgp_potential=sgp_potential)
++            CALL ecp_evaluate(centers(katom), plans(kkind), sgp_potential, calculate_forces, atom_energy)
++            IF (doat) at_thread(katom) = at_thread(katom) + atom_energy
++            IF (calculate_forces) THEN
++               DO site = 1, centers(katom)%count
++                  ASSOCIATE (neighbour => centers(katom)%sites(site))
++                     iatom = neighbour%atom
++                     force_thread(:, iatom) = force_thread(:, iatom) + neighbour%gradient
++                     force_thread(:, katom) = force_thread(:, katom) - neighbour%gradient
++                     IF (use_virial) CALL virial_pair_force(pv_thread, 1.0_dp, neighbour%gradient, neighbour%r)
++                  END ASSOCIATE
++               END DO
++            END IF
++            DEALLOCATE (centers(katom)%sites, centers(katom)%pairs)
++         END DO
++!$OMP END DO
++      END IF
+ 
+       DEALLOCATE (work, ppl_work, hab)
+       IF (ALLOCATED(center_block)) DEALLOCATE (center_block)
+@@ -626,6 +674,7 @@ CONTAINS
+ 
+       CALL neighbor_list_iterator_release(ap_iterator)
+ 
++      IF (ALLOCATED(centers)) DEALLOCATE (centers)
+       DEALLOCATE (basis_set_list)
+ 
+       IF (calculate_forces .OR. doat) THEN
+diff --git a/src/pseudopotentials/semilocal_ecp.F b/src/pseudopotentials/semilocal_ecp.F
+new file mode 100644
+index 0000000000..8612b23977
+--- /dev/null
++++ b/src/pseudopotentials/semilocal_ecp.F
+@@ -0,0 +1,859 @@
++!--------------------------------------------------------------------------------------------------!
++!   CP2K: A general program to perform molecular dynamics simulations                              !
++!   Copyright 2000-2026 CP2K developers group <https://cp2k.org>                                   !
++!                                                                                                  !
++!   SPDX-License-Identifier: GPL-2.0-or-later                                                      !
++!--------------------------------------------------------------------------------------------------!
++
++! **************************************************************************************************
++!> \brief Scalar semilocal ECPs using the UPF angular expansion and radial quadrature.
++! **************************************************************************************************
++MODULE semilocal_ecp
++   USE ai_cartesian_operators, ONLY: cartesian_ladder, &
++                                     cartesian_ladder_map
++   USE basis_set_types, ONLY: gto_basis_set_type
++   USE external_potential_types, ONLY: sgp_potential_type
++   USE kinds, ONLY: dp
++#if defined(__OFFLOAD_CUDA)
++   USE iso_c_binding, ONLY: c_double, c_int
++   USE offload_api, ONLY: offload_get_chosen_device
++#endif
++   USE mathconstants, ONLY: fourpi, &
++                            maxfac
++   USE mathlib, ONLY: gauss_legendre
++   USE orbital_pointers, ONLY: indco, &
++                               ncoset
++   USE upf_projector_integrals, ONLY: projector_angular_factors, &
++                                      upf_projector_angular_init, &
++                                      upf_projector_type
++#include "../base/base_uses.f90"
++
++   IMPLICIT NONE
++   PRIVATE
++   CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'semilocal_ecp'
++
++   TYPE, PUBLIC :: ecp_plan
++      TYPE(upf_projector_type) :: angular
++      REAL(dp), ALLOCATABLE :: x(:), w(:)
++      REAL(dp) :: radius, max_width, cutoff
++      LOGICAL :: ready = .FALSE.
++   END TYPE ecp_plan
++   TYPE primitive_group
++      INTEGER :: iset, first, last, start, nsgf, offset
++      REAL(dp) :: radius
++   END TYPE primitive_group
++
++   TYPE, PUBLIC :: ecp_neighbour
++      INTEGER :: atom, image(3)
++      REAL(dp) :: r(3), gradient(3)
++      TYPE(gto_basis_set_type), POINTER :: basis => NULL()
++      INTEGER, ALLOCATABLE :: split(:, :)
++      TYPE(primitive_group), ALLOCATABLE :: groups(:)
++      REAL(dp), ALLOCATABLE :: angular(:, :, :), shift(:, :)
++      REAL(dp) :: dist
++   END TYPE ecp_neighbour
++
++   TYPE ecp_edge
++      INTEGER :: a, b
++      REAL(dp) :: distance
++      REAL(dp), POINTER :: h(:, :) => NULL(), density(:, :) => NULL()
++   END TYPE ecp_edge
++
++   TYPE, PUBLIC :: ecp_center
++      INTEGER :: kind = 0, count = 0, npair = 0
++      TYPE(ecp_neighbour), ALLOCATABLE :: sites(:)
++      TYPE(ecp_edge), ALLOCATABLE :: pairs(:)
++   END TYPE ecp_center
++
++   PUBLIC :: ecp_init, ecp_collect, ecp_evaluate
++
++CONTAINS
++
++! **************************************************************************************************
++!> \brief Prepare read-only angular data and a Gauss rule before entering OpenMP.
++!> \param plan Data for one kind.
++!> \param pot Semilocal Gaussian potential.
++!> \param degree Maximum AO degree including derivatives.
++!> \param tolerance Panel error per unit width and polynomial envelope, before screening and rounding.
++! **************************************************************************************************
++   SUBROUTINE ecp_init(plan, pot, degree, tolerance)
++      TYPE(ecp_plan), INTENT(OUT)                        :: plan
++      TYPE(sgp_potential_type), INTENT(IN)               :: pot
++      INTEGER, INTENT(IN)                                :: degree
++      REAL(dp), INTENT(IN), OPTIONAL                     :: tolerance
++
++      INTEGER                                            :: j, l, m, nq, power
++      REAL(dp)                                           :: budget, eps, lo, rho
++
++      IF (.NOT. pot%ecp_semi_local) RETURN
++      IF (degree + pot%sl_lmax > MIN(20, maxfac/2)) RETURN
++      lo = HUGE(1.0_dp)
++      power = 0
++      DO l = 0, pot%sl_lmax
++         DO j = 1, pot%npot(l)
++            lo = MIN(lo, pot%bpot(j, l))
++            IF (pot%nrpot(j, l) < 0) RETURN
++            power = MAX(power, pot%nrpot(j, l))
++         END DO
++      END DO
++      IF (lo <= 0.0_dp .OR. lo == HUGE(lo)) RETURN
++
++      ! At fixed bra and ket directions the radial integrand is a polynomial
++      ! times a Gaussian of exponent gamma. A rule with nq nodes integrates
++      ! that polynomial times the first m Chebyshev modes exactly. On the
++      ! Bernstein ellipse of radius rho the Gaussian modulus is at most
++      ! exp(gamma*(h*(rho-1/rho)/4)**2), h being the panel width. Bound its
++      ! remaining modes by a geometric series, counting both the integral
++      ! and the positive quadrature. This controls the absolute panel error
++      ! in units of h*max|polynomial|, not the relative error after cancellation.
++      eps = 1.0e-14_dp
++      IF (PRESENT(tolerance)) eps = tolerance
++      CPASSERT(eps >= EPSILON(1.0_dp) .AND. eps < 1.0_dp)
++      nq = MAX(20, degree + (power + 1)/2 + 16)
++      m = 2*nq - 2*degree - power
++      rho = 4.0_dp
++      budget = m*LOG(rho) + LOG(eps*(1.0_dp - 1.0_dp/rho)/4.0_dp)
++      plan%max_width = 4.0_dp*SQRT(budget)/(rho - 1.0_dp/rho)
++      plan%cutoff = 80.0_dp + 4*degree + 2*power
++      plan%radius = SQRT(plan%cutoff/lo)
++      ALLOCATE (plan%x(nq), plan%w(nq))
++      CALL upf_projector_angular_init([(l, l=0, pot%sl_lmax)], degree, plan%angular)
++      CALL gauss_legendre(nq, plan%x, plan%w)
++      plan%ready = .TRUE.
++   END SUBROUTINE ecp_init
++
++! **************************************************************************************************
++!> \brief Evaluate exp(-t) times all modified spherical Bessel functions through lmax.
++!>        Use a positive series where upward recurrence suffers from cancellation.
++!> \param t Nonnegative argument.
++!> \param f Scaled values.
++! **************************************************************************************************
++   PURE SUBROUTINE bessel_sequence(t, f)
++      REAL(dp), INTENT(IN)                               :: t
++      REAL(dp), INTENT(OUT)                              :: f(0:)
++
++      INTEGER                                            :: k, l, n
++      REAL(dp)                                           :: ex, invt, seed, term
++
++      n = UBOUND(f, 1)
++      IF (t == 0.0_dp) THEN
++         f = 0.0_dp
++         f(0) = 1.0_dp
++      ELSE IF (t < MAX(6.0_dp, 0.5_dp*n*(n + 1))) THEN
++         seed = EXP(-t)
++         DO l = 0, n
++            term = seed
++            f(l) = seed
++            k = 0
++            DO WHILE (term > EPSILON(t)*f(l))
++               k = k + 1
++               term = term*(t*t)/REAL(2*k*(2*l + 2*k + 1), dp)
++               f(l) = f(l) + term
++            END DO
++            seed = seed*t/(2*l + 3)
++         END DO
++      ELSE
++         invt = 1.0_dp/t
++         ex = EXP(-2*t)
++         f(0) = 0.5_dp*(1.0_dp - ex)*invt
++         IF (n > 0) f(1) = (0.5_dp*(1.0_dp + ex) - f(0))*invt
++         DO l = 1, n - 1
++            f(l + 1) = f(l - 1) - (2*l + 1)*invt*f(l)
++         END DO
++      END IF
++   END SUBROUTINE bessel_sequence
++
++! **************************************************************************************************
++!> \brief Register a basis atom relative to the potential centre in its home cell.
++!> \param center Rank-local collection of pairs involving this potential.
++!> \param atom Atom index.
++!> \param image Cell of the potential relative to this basis atom.
++!> \param r Displacement from the atom to the potential.
++!> \param basis Orbital basis (lives until all centres have been assembled).
++!> \param index_ Index of this periodic image in the centre's list.
++! **************************************************************************************************
++   SUBROUTINE add_site(center, atom, image, r, basis, index_)
++      TYPE(ecp_center), INTENT(INOUT)                    :: center
++      INTEGER, INTENT(IN)                                :: atom, image(3)
++      REAL(dp), INTENT(IN)                               :: r(3)
++      TYPE(gto_basis_set_type), INTENT(IN), TARGET       :: basis
++      INTEGER, INTENT(OUT)                               :: index_
++
++      TYPE(ecp_neighbour), ALLOCATABLE                   :: tmp(:)
++
++      DO index_ = 1, center%count
++         IF (center%sites(index_)%atom /= atom) CYCLE
++         IF (ALL(center%sites(index_)%image == image)) RETURN
++      END DO
++      IF (index_ > SIZE(center%sites)) THEN
++         ALLOCATE (tmp(2*center%count))
++         tmp(:center%count) = center%sites
++         CALL MOVE_ALLOC(tmp, center%sites)
++      END IF
++      center%count = index_
++      ASSOCIATE (site => center%sites(index_))
++         site%atom = atom
++         site%image = image
++         site%r = r
++         site%dist = NORM2(r)
++         site%basis => basis
++         site%gradient = 0.0_dp
++      END ASSOCIATE
++   END SUBROUTINE add_site
++
++! **************************************************************************************************
++!> \brief Keep only the pairs owned by this rank. Never infer pairs from proximity to C.
++!> \param center Potential centre, one per atom on this rank.
++!> \param kind Kind of the potential.
++!> \param atoms Local pair in neighbour-list order.
++!> \param cell Image of B relative to A.
++!> \param image Image of C relative to A.
++!> \param rac Displacement A to C.
++!> \param rbc Displacement B to C.
++!> \param dab Distance between A and B.
++!> \param a Basis on A.
++!> \param b Basis on B.
++!> \param h Hamiltonian block in canonical atom order.
++!> \param density Density block in the same order, if present.
++! **************************************************************************************************
++   SUBROUTINE ecp_collect(center, kind, atoms, cell, image, rac, rbc, dab, a, b, h, density)
++      TYPE(ecp_center), INTENT(INOUT)                    :: center
++      INTEGER, INTENT(IN)                                :: kind, atoms(2), cell(3), image(3)
++      REAL(dp), INTENT(IN)                               :: rac(3), rbc(3), dab
++      TYPE(gto_basis_set_type), INTENT(IN), TARGET       :: a, b
++      REAL(dp), INTENT(IN), POINTER                      :: h(:, :), density(:, :)
++
++      INTEGER                                            :: left, right
++      TYPE(ecp_edge), ALLOCATABLE                        :: tmp(:)
++
++      IF (.NOT. ALLOCATED(center%pairs)) THEN
++         center%kind = kind
++         ALLOCATE (center%pairs(1), center%sites(2))
++      ELSE IF (center%npair == SIZE(center%pairs)) THEN
++         ALLOCATE (tmp(2*center%npair))
++         tmp(:center%npair) = center%pairs
++         CALL MOVE_ALLOC(tmp, center%pairs)
++      END IF
++      center%npair = center%npair + 1
++      CALL add_site(center, atoms(1), image, rac, a, left)
++      CALL add_site(center, atoms(2), image - cell, rbc, b, right)
++      ASSOCIATE (pair => center%pairs(center%npair))
++         pair%a = left
++         pair%b = right
++         pair%distance = dab
++         pair%h => h
++         pair%density => density
++      END ASSOCIATE
++   END SUBROUTINE ecp_collect
++
++! **************************************************************************************************
++!> \brief Split consecutive primitives only where a partner distinguishes them.
++!> \param a First basis image.
++!> \param b Second basis image.
++!> \param dab Pair distance.
++! **************************************************************************************************
++   SUBROUTINE mark_boundaries(a, b, dab)
++      TYPE(ecp_neighbour), INTENT(INOUT)                 :: a, b
++      REAL(dp), INTENT(IN)                               :: dab
++
++      INTEGER                                            :: ia, ib, ip, jp
++      LOGICAL                                            :: keep
++
++      ASSOCIATE (ba => a%basis, bb => b%basis)
++         DO ib = 1, bb%nset
++            DO ia = 1, ba%nset
++               IF (ba%set_radius(ia) + bb%set_radius(ib) < dab) CYCLE
++               DO jp = 1, bb%npgf(ib)
++                  IF (b%split(jp, ib) < 0) CYCLE
++                  DO ip = 1, ba%npgf(ia)
++                     IF (a%split(ip, ia) < 0) CYCLE
++                     keep = ba%pgf_radius(ip, ia) + bb%pgf_radius(jp, ib) >= dab
++                     IF (ip > 1) THEN
++                        IF (keep .NEQV. (ba%pgf_radius(ip - 1, ia) + bb%pgf_radius(jp, ib) >= dab)) a%split(ip, ia) = 1
++                     END IF
++                     IF (jp > 1) THEN
++                        IF (keep .NEQV. (ba%pgf_radius(ip, ia) + bb%pgf_radius(jp - 1, ib) >= dab)) b%split(jp, ib) = 1
++                     END IF
++                  END DO
++               END DO
++            END DO
++         END DO
++      END ASSOCIATE
++   END SUBROUTINE mark_boundaries
++
++! **************************************************************************************************
++!> \brief Build compact groups that may be contracted before the radial product.
++!> \param site Basis image.
++!> \param plan Angular expansion at this centre.
++!> \param extra One additional degree for forces.
++! **************************************************************************************************
++   SUBROUTINE prepare_site(site, plan, extra)
++      TYPE(ecp_neighbour), INTENT(INOUT)                 :: site
++      TYPE(ecp_plan), INTENT(IN)                         :: plan
++      INTEGER, INTENT(IN)                                :: extra
++
++      INTEGER                                            :: degree, i, ip, iset
++
++      ASSOCIATE (basis => site%basis)
++         degree = MAXVAL(basis%lmax(:basis%nset)) + extra
++         CALL projector_angular_factors(plan%angular, degree, site%r, site%angular, site%shift)
++         ALLOCATE (site%groups(COUNT(site%split == 1)))
++         i = 0
++         DO iset = 1, basis%nset
++            DO ip = 1, basis%npgf(iset)
++               IF (site%split(ip, iset) < 0) CYCLE
++               IF (site%split(ip, iset) == 1) THEN
++                  i = i + 1
++                  site%groups(i) = primitive_group(iset, ip, ip, basis%first_sgf(1, iset), &
++                                                   basis%nsgf_set(iset), -1, basis%pgf_radius(ip, iset))
++               END IF
++               site%groups(i)%last = ip
++            END DO
++         END DO
++      END ASSOCIATE
++      DEALLOCATE (site%split)
++   END SUBROUTINE prepare_site
++
++! **************************************************************************************************
++!> \brief Test whether the primitive can contribute anywhere on this interval.
++!> \param z Gaussian exponent.
++!> \param d Distance from the potential.
++!> \param lo Left endpoint.
++!> \param hi Right endpoint.
++!> \return True within the Gaussian tail cutoff.
++! **************************************************************************************************
++   ELEMENTAL LOGICAL FUNCTION active(z, d, lo, hi)
++      REAL(dp), INTENT(IN)                               :: z, d, lo, hi
++
++      active = z*MAX(0.0_dp, d - hi, lo - d)**2 <= 80.0_dp
++   END FUNCTION active
++
++! **************************************************************************************************
++!> \brief Limit a shared panel by all active ECP and AO Gaussian products.
++!> \param center Sites contributing to one ECP centre.
++!> \param plan Rule and error budget.
++!> \param pot Semilocal Gaussian potential.
++!> \param lo Left endpoint.
++!> \return Right endpoint.
++! **************************************************************************************************
++   REAL(dp) FUNCTION panel_end(center, plan, pot, lo) RESULT(hi)
++      TYPE(ecp_center), INTENT(IN)                       :: center
++      TYPE(ecp_plan), INTENT(IN)                         :: plan
++      TYPE(sgp_potential_type), INTENT(IN)               :: pot
++      REAL(dp), INTENT(IN)                               :: lo
++
++      INTEGER                                            :: g, i, ip, j, l
++      REAL(dp)                                           :: beta, reach, width, z
++
++      beta = 0.0_dp
++      DO l = 0, pot%sl_lmax
++         DO j = 1, pot%npot(l)
++            IF (pot%bpot(j, l)*lo**2 <= plan%cutoff) beta = MAX(beta, pot%bpot(j, l))
++         END DO
++      END DO
++      hi = plan%radius
++      IF (beta > 0.0_dp) hi = MIN(hi, lo + plan%max_width/SQRT(beta))
++      ! beta+2*max(z) bounds the exponent for any pair. A tight, distant
++      ! primitive only constrains the panel once its near tail is reached.
++      DO i = 1, center%count
++         ASSOCIATE (site => center%sites(i))
++            DO g = 1, SIZE(site%groups)
++               ASSOCIATE (group => site%groups(g))
++                  DO ip = group%first, group%last
++                     z = site%basis%zet(ip, group%iset)
++                     IF (.NOT. active(z, site%dist, lo, hi)) CYCLE
++                     width = plan%max_width/SQRT(beta + 2*z)
++                     reach = SQRT(80.0_dp/z)
++                     hi = MIN(hi, MAX(lo + width, site%dist - reach))
++                  END DO
++               END ASSOCIATE
++            END DO
++         END ASSOCIATE
++      END DO
++   END FUNCTION panel_end
++
++! **************************************************************************************************
++!> \brief Evaluate a projected basis image once for all its partners on this interval.
++!> \param site Basis image.
++!> \param r Radial nodes.
++!> \param panel Contracted columns, followed by Cartesian derivatives if requested.
++! **************************************************************************************************
++   SUBROUTINE project(site, r, panel)
++      TYPE(ecp_neighbour), INTENT(IN)                    :: site
++      REAL(dp), INTENT(IN)                               :: r(:)
++      REAL(dp), CONTIGUOUS, INTENT(INOUT)                :: panel(:, :, 0:)
++
++      INTEGER                                            :: axis, degree, extra, first, g, i, ip, &
++                                                            iset, j, k, lambda, m, n, nc, nh, nr, &
++                                                            ns, offset, s
++      INTEGER, ALLOCATABLE                               :: map(:, :, :)
++      REAL(dp)                                           :: fac, z
++      REAL(dp), ALLOCATABLE                              :: cart(:, :), centered(:, :), deriv(:, :), &
++                                                            f(:), powers(:, :), radial(:, :)
++
++      nr = SIZE(r)
++      nh = SIZE(site%angular, 2)
++      n = nr*nh
++      extra = MIN(1, UBOUND(panel, 3))
++      ns = SIZE(site%shift, 1)
++      ASSOCIATE (basis => site%basis)
++         ALLOCATE (radial(nr, 0:UBOUND(site%angular, 3)), f(0:UBOUND(site%angular, 3)))
++         ALLOCATE (centered(n, ns), cart(n, ns), powers(nr, 0:MAXVAL(basis%lmax(:basis%nset)) + extra))
++         IF (extra > 0) ALLOCATE (map(4, ns, 3), deriv(n, ns))
++         powers(:, 0) = 1.0_dp
++         DO k = 1, UBOUND(powers, 2)
++            powers(:, k) = powers(:, k - 1)*r
++         END DO
++         DO g = 1, SIZE(site%groups)
++            ASSOCIATE (group => site%groups(g))
++               IF (group%offset < 0) CYCLE
++               iset = group%iset
++               degree = basis%lmax(iset)
++               nc = ncoset(degree + extra)
++               k = ncoset(degree)
++               DO axis = 1, UBOUND(panel, 3)
++                  CALL cartesian_ladder_map(degree, 0, axis, map(:, :k, axis))
++               END DO
++               DO ip = group%first, group%last
++                  z = basis%zet(ip, iset)
++                  IF (.NOT. active(z, site%dist, r(1), r(nr))) CYCLE
++                  DO j = 1, nr
++                     CALL bessel_sequence(2*z*site%dist*r(j), f)
++                     radial(j, :) = fourpi*EXP(-z*(r(j) - site%dist)**2)*f
++                  END DO
++                  DO s = 1, nc
++                     i = SUM(indco(:, s))
++                     DO m = 1, nh
++                        offset = (m - 1)*nr
++                        centered(offset + 1:offset + nr, s) = 0.0_dp
++                        DO lambda = 0, UBOUND(site%angular, 3)
++                           fac = site%angular(s, m, lambda)
++                           IF (fac == 0.0_dp) CYCLE
++                           centered(offset + 1:offset + nr, s) = centered(offset + 1:offset + nr, s) + fac*radial(:, lambda)
++                        END DO
++                        centered(offset + 1:offset + nr, s) = centered(offset + 1:offset + nr, s)*powers(:, i)
++                     END DO
++                  END DO
++                  CALL DGEMM("N", "T", n, nc, nc, 1.0_dp, centered(1, 1), n, &
++                             site%shift(1, 1), ns, 0.0_dp, cart(1, 1), n)
++                  first = (ip - 1)*k + 1
++                  CALL DGEMM("N", "N", n, group%nsgf, k, 1.0_dp, cart(1, 1), n, &
++                             basis%sphi(first, group%start), SIZE(basis%sphi, 1), 1.0_dp, &
++                             panel(1, group%offset + 1, 0), n)
++                  DO axis = 1, UBOUND(panel, 3)
++                     CALL cartesian_ladder(cart(:, :nc), deriv(:, :k), map(:, :k, axis), .TRUE., z, 0.0_dp, .TRUE.)
++                     CALL DGEMM("N", "N", n, group%nsgf, k, 1.0_dp, deriv(1, 1), n, &
++                                basis%sphi(first, group%start), SIZE(basis%sphi, 1), 1.0_dp, &
++                                panel(1, group%offset + 1, axis), n)
++                  END DO
++               END DO
++            END ASSOCIATE
++         END DO
++      END ASSOCIATE
++   END SUBROUTINE project
++
++! **************************************************************************************************
++!> \brief Scatter an AO tile and form the adjoint of the two appearances of P in P^T W P.
++!> \param center Rank-local centre and pair list.
++!> \param first First column in this tile.
++!> \param v Potential matrix, with the column range restricted to the tile.
++!> \param d Symmetric density for the force contraction, empty for an energy build.
++!> \param atom_energy Contribution to the per-atom core energy.
++! **************************************************************************************************
++   SUBROUTINE scatter(center, first, v, d, atom_energy)
++      TYPE(ecp_center), INTENT(IN)                       :: center
++      INTEGER, INTENT(IN)                                :: first
++      REAL(dp), INTENT(IN)                               :: v(:, :)
++      REAL(dp), INTENT(OUT)                              :: d(:, :)
++      REAL(dp), INTENT(INOUT)                            :: atom_energy
++
++      INTEGER                                            :: col, edge, i, ia, ib, j, last, mu, nu, &
++                                                            row, x, y
++      LOGICAL                                            :: in_a, in_b, transpose_block
++      REAL(dp)                                           :: factor, rho
++      REAL(dp), POINTER                                  :: destination(:, :)
++
++      last = first + MAX(SIZE(v, 2), SIZE(d, 2)) - 1
++      d = 0.0_dp
++      DO edge = 1, center%npair
++         ASSOCIATE (pair => center%pairs(edge))
++            ASSOCIATE (a => center%sites(pair%a), b => center%sites(pair%b))
++               factor = MERGE(1.0_dp, 2.0_dp, a%atom == b%atom)
++               destination => pair%h
++               transpose_block = a%atom > b%atom
++               DO ia = 1, SIZE(a%groups)
++                  ASSOCIATE (ga => a%groups(ia))
++                     IF (ga%offset < 0) CYCLE
++                     DO ib = 1, SIZE(b%groups)
++                        ASSOCIATE (gb => b%groups(ib))
++                           IF (gb%offset < 0) CYCLE
++                           IF (ga%radius + gb%radius < pair%distance) CYCLE
++                           IF (a%basis%set_radius(ga%iset) + b%basis%set_radius(gb%iset) < pair%distance) CYCLE
++                           DO j = 1, gb%nsgf
++                              nu = gb%start + j - 1
++                              y = gb%offset + j
++                              in_b = y >= first .AND. y <= last
++                              DO i = 1, ga%nsgf
++                                 x = ga%offset + i
++                                 in_a = x >= first .AND. x <= last
++                                 IF (.NOT. (in_a .OR. in_b)) CYCLE
++                                 mu = ga%start + i - 1
++                                 row = MERGE(nu, mu, transpose_block)
++                                 col = MERGE(mu, nu, transpose_block)
++                                 IF (in_a .AND. SIZE(v) > 0) THEN
++!$OMP ATOMIC UPDATE
++                                    destination(row, col) = destination(row, col) + v(y, x - first + 1)
++                                 END IF
++                                 IF (.NOT. ASSOCIATED(pair%density)) CYCLE
++                                 rho = factor*pair%density(row, col)
++                                 IF (in_a .AND. SIZE(v) > 0) atom_energy = atom_energy + rho*v(y, x - first + 1)
++                                 IF (SIZE(d) == 0) CYCLE
++                                 IF (in_a) d(y, x - first + 1) = d(y, x - first + 1) + rho
++                                 IF (in_b) d(x, y - first + 1) = d(x, y - first + 1) + rho
++                              END DO
++                           END DO
++                        END ASSOCIATE
++                     END DO
++                  END ASSOCIATE
++               END DO
++            END ASSOCIATE
++         END ASSOCIATE
++      END DO
++   END SUBROUTINE scatter
++
++! **************************************************************************************************
++!> \brief Signed diagonal metric of the semilocal projector.
++!> \param pot ECP channels.
++!> \param r Radial nodes.
++!> \param w Quadrature weights.
++!> \param weights Potential times radial weights for each (l,m) channel.
++! **************************************************************************************************
++   SUBROUTINE radial_weights(pot, r, w, weights)
++      TYPE(sgp_potential_type), INTENT(IN)               :: pot
++      REAL(dp), INTENT(IN)                               :: r(:), w(:)
++      REAL(dp), INTENT(OUT)                              :: weights(:)
++
++      INTEGER                                            :: j, l, m, nr
++      REAL(dp)                                           :: u(SIZE(r))
++
++      nr = SIZE(r)
++      DO l = 0, pot%sl_lmax
++         u = 0.0_dp
++         DO j = 1, pot%npot(l)
++            u = u + pot%apot(j, l)*r**pot%nrpot(j, l)*EXP(-pot%bpot(j, l)*r*r)
++         END DO
++         DO m = l*l, (l + 1)**2 - 1
++            weights(m*nr + 1:(m + 1)*nr) = w*u
++         END DO
++      END DO
++   END SUBROUTINE radial_weights
++
++! **************************************************************************************************
++!> \brief Contract all active neighbours with a single reduction index (r,l,m).
++!> \param center Rank-local potential centre.
++!> \param pot Gaussian radial coefficients.
++!> \param r Radial quadrature points.
++!> \param w Radial weights.
++!> \param forces Compute projection derivatives.
++!> \param atom_energy Per-centre energy from the input density.
++! **************************************************************************************************
++   SUBROUTINE integrate(center, pot, r, w, forces, atom_energy)
++      TYPE(ecp_center), INTENT(INOUT)                    :: center
++      TYPE(sgp_potential_type), INTENT(IN)               :: pot
++      REAL(dp), INTENT(IN)                               :: r(:), w(:)
++      LOGICAL, INTENT(IN)                                :: forces
++      REAL(dp), INTENT(INOUT)                            :: atom_energy
++
++      INTEGER                                            :: axis, first, g, i, j, k, n, nr, nt, &
++                                                            tile, x
++      REAL(dp), ALLOCATABLE                              :: adj(:, :), d(:, :), p(:, :, :), v(:, :), &
++                                                            weighted(:, :), weights(:)
++
++      nr = SIZE(r)
++      n = nr*(pot%sl_lmax + 1)**2
++      k = 0
++      DO i = 1, center%count
++         ASSOCIATE (site => center%sites(i))
++            DO g = 1, SIZE(site%groups)
++               ASSOCIATE (group => site%groups(g))
++                  group%offset = -1
++                  IF (.NOT. ANY(active(site%basis%zet(group%first:group%last, group%iset), &
++                                       site%dist, r(1), r(nr)))) CYCLE
++                  group%offset = k
++                  k = k + group%nsgf
++               END ASSOCIATE
++            END DO
++         END ASSOCIATE
++      END DO
++      IF (k == 0) RETURN
++      ALLOCATE (p(n, k, 0:MERGE(3, 0, forces)), weighted(n, k), weights(n))
++      p = 0.0_dp
++      DO i = 1, center%count
++         IF (ANY(center%sites(i)%groups%offset >= 0)) CALL project(center%sites(i), r, p)
++      END DO
++      CALL radial_weights(pot, r, w, weights)
++      DO j = 1, k
++         weighted(:, j) = p(:, j, 0)*weights
++      END DO
++
++      ! Limit the quadratic intermediate to one panel's worth of storage.
++      tile = MIN(n, k)
++      ALLOCATE (v(k, tile), d(k, MERGE(tile, 0, forces)))
++      IF (forces) ALLOCATE (adj(n, tile))
++      DO first = 1, k, tile
++         nt = MIN(k - first + 1, tile)
++         CALL DGEMM("T", "N", k, nt, n, 1.0_dp, p(1, 1, 0), n, weighted(1, first), n, 0.0_dp, v(1, 1), k)
++         CALL scatter(center, first, v(:, :nt), d(:, :MIN(nt, SIZE(d, 2))), atom_energy)
++         IF (.NOT. forces) CYCLE
++         CALL DGEMM("N", "N", n, nt, k, 1.0_dp, weighted(1, 1), n, d(1, 1), k, 0.0_dp, adj(1, 1), n)
++         DO i = 1, center%count
++            ASSOCIATE (site => center%sites(i))
++               DO g = 1, SIZE(site%groups)
++                  IF (site%groups(g)%offset < 0) CYCLE
++                  DO j = 1, site%groups(g)%nsgf
++                     x = site%groups(g)%offset + j
++                     IF (x < first .OR. x >= first + nt) CYCLE
++                     DO axis = 1, 3
++                        site%gradient(axis) = site%gradient(axis) + DOT_PRODUCT(p(:, x, axis), adj(:, x - first + 1))
++                     END DO
++                  END DO
++               END DO
++            END ASSOCIATE
++         END DO
++      END DO
++   END SUBROUTINE integrate
++
++! **************************************************************************************************
++!> \brief Evaluate each image once per shared interval and accumulate all rank-local pairs.
++!> \param center Rank-local centre, including Hamiltonian and density block pointers.
++!> \param plan Immutable angular expansion for this kind.
++!> \param pot ECP potential.
++!> \param forces Compute the force on each basis image.
++!> \param atom_energy Contribution to the per-atom core energy.
++! **************************************************************************************************
++   SUBROUTINE ecp_evaluate(center, plan, pot, forces, atom_energy)
++      TYPE(ecp_center), INTENT(INOUT)                    :: center
++      TYPE(ecp_plan), INTENT(IN)                         :: plan
++      TYPE(sgp_potential_type), INTENT(IN)               :: pot
++      LOGICAL, INTENT(IN)                                :: forces
++      REAL(dp), INTENT(OUT)                              :: atom_energy
++
++      INTEGER                                            :: edge, i, interval, ip, iset, nq, nrad
++      LOGICAL                                            :: first
++      REAL(dp)                                           :: hi, lo
++      REAL(dp), ALLOCATABLE                              :: boundaries(:), nodes(:), quadrature(:), &
++                                                            tmp(:)
++
++      atom_energy = 0.0_dp
++      DO i = 1, center%count
++         ASSOCIATE (site => center%sites(i))
++            ASSOCIATE (basis => site%basis)
++               ALLOCATE (site%split(MAXVAL(basis%npgf(:basis%nset)), basis%nset))
++               site%split = -1
++               DO iset = 1, basis%nset
++                  IF (site%dist > basis%set_radius(iset) + pot%ppl_radius) CYCLE
++                  first = .TRUE.
++                  DO ip = 1, basis%npgf(iset)
++                     IF (site%dist > basis%pgf_radius(ip, iset) + pot%ppl_radius) THEN
++                        first = .TRUE.
++                     ELSE
++                        site%split(ip, iset) = MERGE(1, 0, first)
++                        first = .FALSE.
++                     END IF
++                  END DO
++               END DO
++            END ASSOCIATE
++         END ASSOCIATE
++      END DO
++      DO edge = 1, center%npair
++         ASSOCIATE (pair => center%pairs(edge))
++            IF (pair%a /= pair%b) CALL mark_boundaries(center%sites(pair%a), center%sites(pair%b), pair%distance)
++         END ASSOCIATE
++      END DO
++      DO i = 1, center%count
++         CALL prepare_site(center%sites(i), plan, MERGE(1, 0, forces))
++      END DO
++
++      ALLOCATE (boundaries(0:1))
++      boundaries(0) = 0.0_dp
++      interval = 0
++      lo = 0.0_dp
++      DO WHILE (lo < plan%radius)
++         hi = panel_end(center, plan, pot, lo)
++         CPASSERT(hi > lo)
++         interval = interval + 1
++         IF (interval > UBOUND(boundaries, 1)) THEN
++            ALLOCATE (tmp(0:2*(interval - 1)))
++            tmp(:interval - 1) = boundaries
++            CALL MOVE_ALLOC(tmp, boundaries)
++         END IF
++         boundaries(interval) = hi
++         lo = hi
++      END DO
++      nq = SIZE(plan%x)
++      nrad = interval*nq
++      ALLOCATE (nodes(nrad), quadrature(nrad))
++      DO i = 1, interval
++         lo = boundaries(i - 1)
++         hi = boundaries(i)
++         nodes((i - 1)*nq + 1:i*nq) = lo + 0.5_dp*(hi - lo)*(1.0_dp + plan%x)
++         quadrature((i - 1)*nq + 1:i*nq) = 0.5_dp*(hi - lo)*plan%w
++      END DO
++#if defined(__OFFLOAD_CUDA)
++      IF (offload_get_chosen_device() >= 0) THEN
++         IF (integrate_device(center, pot, nodes, quadrature, forces, atom_energy)) RETURN
++      END IF
++#endif
++      DO i = 1, nrad, nq
++         CALL integrate(center, pot, nodes(i:i + nq - 1), quadrature(i:i + nq - 1), forces, atom_energy)
++      END DO
++   END SUBROUTINE ecp_evaluate
++
++#if defined(__OFFLOAD_CUDA)
++! **************************************************************************************************
++!> \brief Pack translation, contraction and derivative coefficients once per centre.
++!>        CUDA evaluates all radial panels on device and returns only the AO
++!>        potential and the Cartesian adjoints. No partial result on fallback.
++!> \param center Rank-local centre.
++!> \param pot ECP channels.
++!> \param r Radial nodes.
++!> \param w Radial weights.
++!> \param forces Compute the force on each basis image.
++!> \param atom_energy Contribution to the per-atom core energy.
++!> \return Whether the entire centre was processed on device.
++! **************************************************************************************************
++   LOGICAL FUNCTION integrate_device(center, pot, r, w, forces, atom_energy)
++      TYPE(ecp_center), INTENT(INOUT)                    :: center
++      TYPE(sgp_potential_type), INTENT(IN)               :: pot
++      REAL(dp), INTENT(IN)                               :: r(:), w(:)
++      LOGICAL, INTENT(IN)                                :: forces
++      REAL(dp), INTENT(INOUT)                            :: atom_energy
++
++      INTEGER                                            :: axis, column, degree, extra, first, g, &
++                                                            i, ip, iset, j, k, nangle, nc, nh, np, &
++                                                            nr, ns, nt, offset, order, s, t, term
++      INTEGER(c_int), ALLOCATABLE                        :: columns(:), map(:, :, :), terms(:, :)
++      REAL(dp)                                           :: empty(0, 0)
++      REAL(dp), ALLOCATABLE :: angles(:), coeff(:, :), contracted(:, :, :, :), d(:, :), &
++         exps(:, :), gradient(:, :), transform(:, :, :), v(:, :), weights(:)
++      INTERFACE
++         INTEGER(c_int) FUNCTION device(nr, nh, order, k, np, nangular, nterm, extra, nodes, weights, exps, &
++                                        angles, columns, terms, coeff, density, v, gradient) BIND(C, name="cp2k_ecp_center")
++            IMPORT :: c_int, c_double
++            INTEGER(c_int), VALUE :: nr, nh, order, k, np, nangular, nterm, extra
++            REAL(c_double), INTENT(IN) :: nodes(*), weights(*), exps(*), angles(*), coeff(*), density(*)
++            INTEGER(c_int), INTENT(IN) :: columns(*), terms(*)
++            REAL(c_double), INTENT(OUT) :: v(*), gradient(*)
++         END FUNCTION device
++      END INTERFACE
++
++      integrate_device = .FALSE.
++      nr = SIZE(r)
++      nh = (pot%sl_lmax + 1)**2
++      k = 0
++      np = 0
++      nt = 0
++      nangle = 0
++      order = 0
++      extra = MERGE(1, 0, forces)
++      DO i = 1, center%count
++         ASSOCIATE (site => center%sites(i))
++            order = MAX(order, UBOUND(site%angular, 3))
++            nangle = nangle + SIZE(site%angular)
++            DO g = 1, SIZE(site%groups)
++               ASSOCIATE (group => site%groups(g))
++                  group%offset = k
++                  k = k + group%nsgf
++                  nc = ncoset(site%basis%lmax(group%iset) + extra)
++                  np = np + group%last - group%first + 1
++                  nt = nt + group%nsgf*nc*(group%last - group%first + 1)
++               END ASSOCIATE
++            END DO
++         END ASSOCIATE
++      END DO
++      IF (k == 0) RETURN
++      ! Both the projection and the centre block use 32-bit BLAS dimensions.
++      ! Avoid quadratic host staging larger than the projection itself.
++      ! Fall back to the tiled CPU path for very wide or oversized centres.
++      IF (k > nr*nh .OR. nr*nh > (HUGE(k)/4)/k) RETURN
++      IF (nt > HUGE(k)/5 .OR. np > (HUGE(k)/nr)/(order + 1)) RETURN
++      ALLOCATE (angles(nangle), columns(0:k), terms(5, nt), coeff(0:3, nt), exps(2, np))
++      ALLOCATE (v(k, k), d(k, k*extra), gradient(3, k*extra), weights(nr*nh))
++      CALL radial_weights(pot, r, w, weights)
++      IF (forces) CALL scatter(center, 1, empty, d, atom_energy)
++      offset = 0
++      np = 0
++      term = 0
++      DO i = 1, center%count
++         ASSOCIATE (site => center%sites(i))
++            ASSOCIATE (basis => site%basis)
++               ns = SIZE(site%shift, 1)
++               angles(offset + 1:offset + SIZE(site%angular)) = RESHAPE(site%angular, [SIZE(site%angular)])
++               ALLOCATE (transform(ns, ns, 0:3*extra), map(4, ns, 3*extra))
++               transform(:, :, 0) = site%shift
++               DO g = 1, SIZE(site%groups)
++                  ASSOCIATE (group => site%groups(g))
++                     iset = group%iset
++                     degree = basis%lmax(iset)
++                     nc = ncoset(degree + extra)
++                     t = ncoset(degree)
++                     DO axis = 1, 3*extra
++                        CALL cartesian_ladder_map(degree, 0, axis, map(:, :t, axis))
++                     END DO
++                     ALLOCATE (contracted(group%nsgf, nc, 0:3*extra, group%first:group%last))
++                     DO ip = group%first, group%last
++                        first = (ip - 1)*t + 1
++                        exps(:, np + ip - group%first + 1) = [basis%zet(ip, iset), site%dist]
++                        DO axis = 0, 3*extra
++                           IF (axis > 0) THEN
++                              CALL cartesian_ladder(site%shift(:nc, :nc), transform(:t, :nc, axis), &
++                                                    map(:, :t, axis), .TRUE., basis%zet(ip, iset), 0.0_dp, .FALSE.)
++                           END IF
++                           CALL DGEMM("T", "N", group%nsgf, nc, t, 1.0_dp, basis%sphi(first, group%start), &
++                                      SIZE(basis%sphi, 1), transform(1, 1, axis), ns, 0.0_dp, &
++                                      contracted(1, 1, axis, ip), group%nsgf)
++                        END DO
++                     END DO
++                     DO j = 1, group%nsgf
++                        column = group%offset + j
++                        columns(column - 1) = term
++                        DO ip = group%first, group%last
++                           DO s = 1, nc
++                              IF (ALL(contracted(j, s, :, ip) == 0.0_dp)) CYCLE
++                              term = term + 1
++                              terms(:, term) = [np + ip - group%first, offset + s - 1, ns, UBOUND(site%angular, 3), &
++                                                SUM(indco(:, s))]
++                              coeff(:, term) = 0.0_dp
++                              coeff(0:3*extra, term) = contracted(j, s, :, ip)
++                           END DO
++                        END DO
++                     END DO
++                     DEALLOCATE (contracted)
++                     np = np + group%last - group%first + 1
++                  END ASSOCIATE
++               END DO
++               DEALLOCATE (transform, map)
++               offset = offset + SIZE(site%angular)
++            END ASSOCIATE
++         END ASSOCIATE
++      END DO
++      columns(k) = term
++      IF (term == 0) RETURN
++      IF (device(nr, nh, order, k, np, nangle, term, extra, r, weights, exps, angles, columns, &
++                 terms, coeff, d, v, gradient) == 0) RETURN
++      CALL scatter(center, 1, v, empty, atom_energy)
++      IF (forces) THEN
++         DO i = 1, center%count
++            ASSOCIATE (site => center%sites(i))
++               DO g = 1, SIZE(site%groups)
++                  ASSOCIATE (group => site%groups(g))
++                     site%gradient = site%gradient + SUM(gradient(:, group%offset + 1:group%offset + group%nsgf), DIM=2)
++                  END ASSOCIATE
++               END DO
++            END ASSOCIATE
++         END DO
++      END IF
++      integrate_device = .TRUE.
++   END FUNCTION integrate_device
++#endif
++END MODULE semilocal_ecp
+diff --git a/src/pseudopotentials/semilocal_ecp_gpu.cu b/src/pseudopotentials/semilocal_ecp_gpu.cu
+new file mode 100644
+index 0000000000..e925cf01f4
+--- /dev/null
++++ b/src/pseudopotentials/semilocal_ecp_gpu.cu
+@@ -0,0 +1,248 @@
++/*----------------------------------------------------------------------------*/
++/*  CP2K: A general program to perform molecular dynamics simulations         */
++/*  Copyright 2000-2026 CP2K developers group <https://cp2k.org>              */
++/*                                                                            */
++/*  SPDX-License-Identifier: GPL-2.0-or-later                                 */
++/*----------------------------------------------------------------------------*/
++
++#include "../offload/offload_library.h"
++#include <climits>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cublas_v2.h>
++#include <cuda.h>
++#include <cuda_runtime.h>
++
++#if defined(_OMP_H)
++#error "OpenMP should not be used in .cu files to accommodate HIP."
++#endif
++
++namespace {
++constexpr int threads = 256;
++
++template <class T> void check(T status) {
++  if (status != 0) {
++    fprintf(stderr, "Semilocal ECP device execution failed (status %d)\n",
++            int(status));
++    abort();
++  }
++}
++
++struct Workspace {
++  cudaStream_t stream;
++  cublasHandle_t handle;
++  int device;
++  bool pooled = false;
++  Workspace() {
++    check(cudaGetDevice(&device));
++    check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
++    check(cublasCreate(&handle));
++    check(cublasSetStream(handle, stream));
++#if CUDA_VERSION >= 11020
++    int available = 0;
++    check(cudaDeviceGetAttribute(&available, cudaDevAttrMemoryPoolsSupported,
++                                 device));
++    pooled = available != 0;
++#endif
++  }
++  ~Workspace() {
++    cublasDestroy(handle);
++    cudaStreamDestroy(stream);
++  }
++  cudaError_t allocate(double **ptr, size_t bytes) {
++#if CUDA_VERSION >= 11020
++    if (pooled)
++      return cudaMallocAsync(ptr, bytes, stream);
++#endif
++    return cudaMalloc(ptr, bytes);
++  }
++  void release(double *ptr) {
++#if CUDA_VERSION >= 11020
++    if (pooled) {
++      check(cudaFreeAsync(ptr, stream));
++      return;
++    }
++#endif
++    check(cudaFree(ptr));
++  }
++};
++
++// Scaled modified spherical Bessel functions, including the Gaussian envelope.
++__global__ void radial(double *out, int np, int nr, int order, const double *r,
++                       const double *zeta) {
++  int id = blockDim.x * blockIdx.x + threadIdx.x;
++  if (id >= np * nr)
++    return;
++  int p = id / nr, q = id % nr;
++  double z = zeta[2 * p], d = zeta[2 * p + 1], e = z * (r[q] - d) * (r[q] - d);
++  double t = 2 * z * r[q] * d;
++  double fac = (z <= 0 || e > 80) ? 0 : 12.56637061435917295385 * exp(-e);
++  double *f = out + p * nr * (order + 1) + q;
++  if (fac == 0 || t == 0) {
++    for (int l = 0; l <= order; l++)
++      f[nr * l] = l == 0 ? fac : 0;
++  } else if (t < fmax(6., 0.5 * order * (order + 1))) {
++    double seed = exp(-t);
++    for (int l = 0; l <= order; l++) {
++      double term = seed, s = seed;
++      for (int k = 1; term > s * 2.220446049250313e-16; k++) {
++        term *= t * t / (2 * k * (2 * l + 2 * k + 1));
++        s += term;
++      }
++      f[nr * l] = fac * s;
++      seed *= t / (2 * l + 3);
++    }
++  } else {
++    double inv = 1. / t, u = exp(-2 * t), p0 = (1 - u) * 0.5 * inv,
++           p1 = ((1 + u) * 0.5 - p0) * inv;
++    f[0] = fac * p0;
++    if (order)
++      f[nr] = fac * p1;
++    for (int l = 1; l < order; l++) {
++      double p2 = p0 - (2 * l + 1) * inv * p1;
++      f[(l + 1) * nr] = fac * p2;
++      p0 = p1;
++      p1 = p2;
++    }
++  }
++}
++
++// Consecutive rows vary in radius, then (l,m). Every column is one
++// contracted basis fragment. The same transform gives all three derivatives.
++template <bool forces>
++__global__ void project(int nr, int nh, int order, int k, const double *nodes,
++                        const double *weights, const double *ang,
++                        const double *rad, const int *columns, const int *terms,
++                        const double *coeff, double *p, double *wp) {
++  const int n = nr * nh, blocks = (n + threads - 1) / threads;
++  const int j = blockIdx.x / blocks,
++            row = (blockIdx.x % blocks) * threads + threadIdx.x;
++  if (row >= n)
++    return;
++  const int q = row % nr, h = row / nr;
++  double v = 0., dx = 0., dy = 0., dz = 0.;
++  for (int i = columns[j]; i < columns[j + 1]; i++) {
++    auto t = terms + 5 * i;
++    const double *f = rad + t[0] * nr * (order + 1) + q;
++    if (f[0] == 0.)
++      continue;
++    const double *a = ang + t[1] + h * t[2];
++    double factor = 0.;
++    for (int l = 0; l <= t[3]; l++)
++      factor += a[l * nh * t[2]] * f[l * nr];
++    for (int power = 0; power < t[4]; power++)
++      factor *= nodes[q];
++    v += factor * coeff[4 * i];
++    if (forces) {
++      dx += factor * coeff[4 * i + 1];
++      dy += factor * coeff[4 * i + 2];
++      dz += factor * coeff[4 * i + 3];
++    }
++  }
++  p[row + j * n] = v;
++  wp[row + j * n] = v * weights[row];
++  if (forces) {
++    p[row + (j + k) * n] = dx;
++    p[row + (j + 2 * k) * n] = dy;
++    p[row + (j + 3 * k) * n] = dz;
++  }
++}
++
++__global__ void reduce_gradient(int n, int k, const double *p,
++                                const double *adj, double *gradient) {
++  __shared__ double sums[threads];
++  int j = blockIdx.x / 3, a = blockIdx.x % 3;
++  double s = 0.;
++  for (int i = threadIdx.x; i < n; i += threads)
++    s += p[i + (j + (a + 1) * k) * n] * adj[i + j * n];
++  sums[threadIdx.x] = s;
++  __syncthreads();
++  for (int offset = threads / 2; offset; offset /= 2) {
++    if (threadIdx.x < offset)
++      sums[threadIdx.x] += sums[threadIdx.x + offset];
++    __syncthreads();
++  }
++  if (threadIdx.x == 0)
++    gradient[3 * j + a] = sums[0];
++}
++
++template <class T>
++void upload(T *dest, const T *src, size_t count, cudaStream_t stream) {
++  check(cudaMemcpyAsync(dest, src, count * sizeof(T), cudaMemcpyHostToDevice,
++                        stream));
++}
++} // namespace
++
++// Return zero before modifying host results if the centre does not fit.
++// The host path tiles both the integration domain and the AO columns.
++extern "C" int cp2k_ecp_center(int nr, int nh, int order, int k, int np,
++                               int nangle, int nterm, int forces,
++                               const double *nodes, const double *weights,
++                               const double *exps, const double *angles,
++                               const int *columns, const int *terms,
++                               const double *coeff, const double *density,
++                               double *v, double *gradient) {
++  const size_t n = size_t(nr) * nh, nk = n * k, kk = size_t(k) * k;
++  const size_t nf = size_t(np) * nr * (order + 1);
++  if (nk > INT_MAX / 4 || nf > INT_MAX || nterm > INT_MAX / 5)
++    return 0;
++  offload_activate_chosen_device();
++  static thread_local Workspace work;
++  if (work.device != offload_get_chosen_device())
++    return 0;
++  const size_t nd = nr + n + 2 * np + nangle + 4 * nterm + nf +
++                    nk * (2 + 3 * forces) + kk * (1 + forces) + 3 * k * forces;
++  const size_t bytes =
++      nd * sizeof(double) + (k + 1 + size_t(5) * nterm) * sizeof(int);
++  double *mem = nullptr;
++  auto status = work.allocate(&mem, bytes);
++  if (status == cudaErrorMemoryAllocation) {
++    cudaGetLastError();
++    return 0;
++  }
++  check(status);
++  auto stream = work.stream;
++  auto r = mem, w = r + nr, z = w + n, ang = z + 2 * np, c = ang + nangle;
++  auto f = c + 4 * nterm, p = f + nf, wp = p + nk * (1 + 3 * forces),
++       val = wp + nk;
++  auto d = val + kk, grad = d + kk * forces;
++  auto col = reinterpret_cast<int *>(mem + nd), t = col + k + 1;
++  upload(r, nodes, nr, stream);
++  upload(w, weights, n, stream);
++  upload(z, exps, 2 * np, stream);
++  upload(ang, angles, nangle, stream);
++  upload(c, coeff, 4 * nterm, stream);
++  upload(col, columns, k + 1, stream);
++  upload(t, terms, 5 * nterm, stream);
++  if (forces)
++    upload(d, density, kk, stream);
++  radial<<<(np * nr + threads - 1) / threads, threads, 0, stream>>>(
++      f, np, nr, order, r, z);
++  check(cudaGetLastError());
++  int grid = k * ((n + threads - 1) / threads);
++  if (forces)
++    project<true><<<grid, threads, 0, stream>>>(nr, nh, order, k, r, w, ang, f,
++                                                col, t, c, p, wp);
++  else
++    project<false><<<grid, threads, 0, stream>>>(nr, nh, order, k, r, w, ang, f,
++                                                 col, t, c, p, wp);
++  check(cudaGetLastError());
++  const double one = 1., zero = 0.;
++  check(cublasDgemm(work.handle, CUBLAS_OP_T, CUBLAS_OP_N, k, k, n, &one, p, n,
++                    wp, n, &zero, val, k));
++  if (forces) {
++    // The overlap columns are dead. Reuse them for the density adjoint.
++    check(cublasDgemm(work.handle, CUBLAS_OP_N, CUBLAS_OP_N, n, k, k, &one, wp,
++                      n, d, k, &zero, p, n));
++    reduce_gradient<<<3 * k, threads, 0, stream>>>(n, k, p, p, grad);
++    check(cudaGetLastError());
++    check(cudaMemcpyAsync(gradient, grad, sizeof(double) * 3 * k,
++                          cudaMemcpyDeviceToHost, stream));
++  }
++  check(cudaMemcpyAsync(v, val, sizeof(double) * kk, cudaMemcpyDeviceToHost,
++                        stream));
++  work.release(mem);
++  check(cudaStreamSynchronize(stream));
++  return 1;
++}
+diff --git a/src/pseudopotentials/semilocal_ecp_unittest.F b/src/pseudopotentials/semilocal_ecp_unittest.F
+new file mode 100644
+index 0000000000..5d0de5f504
+--- /dev/null
++++ b/src/pseudopotentials/semilocal_ecp_unittest.F
+@@ -0,0 +1,191 @@
++!--------------------------------------------------------------------------------------------------!
++!   CP2K: A general program to perform molecular dynamics simulations                              !
++!   Copyright 2000-2026 CP2K developers group <https://cp2k.org>                                   !
++!                                                                                                  !
++!   SPDX-License-Identifier: GPL-2.0-or-later                                                      !
++!--------------------------------------------------------------------------------------------------!
++
++PROGRAM semilocal_ecp_unittest
++   USE ai_overlap,                      ONLY: overlap
++   USE basis_set_types,                 ONLY: gto_basis_set_type
++   USE external_potential_types,        ONLY: sgp_potential_type
++   USE ieee_arithmetic,                 ONLY: ieee_is_finite
++   USE kinds,                           ONLY: dp
++   USE libcp2k,                         ONLY: cp2k_finalize,&
++                                              cp2k_init
++   USE orbital_pointers,                ONLY: ncoset
++   USE semilocal_ecp,                   ONLY: ecp_center,&
++                                              ecp_collect,&
++                                              ecp_evaluate,&
++                                              ecp_init,&
++                                              ecp_plan
++
++   IMPLICIT NONE
++   INTEGER, PARAMETER :: degree = 5, np = 2
++   REAL(dp), PARAMETER :: zero(3) = 0.0_dp
++   TYPE(ecp_plan) :: plan
++   TYPE(ecp_center) :: center
++   INTEGER, PARAMETER :: home(3) = 0
++   REAL(dp), POINTER :: h(:, :), reverse(:, :), density(:, :)
++   TYPE(sgp_potential_type) :: pot
++   TYPE(gto_basis_set_type), TARGET :: basis
++   INTEGER :: i, j, ld
++   REAL(dp) :: rab(3), error, atom_energy
++   REAL(dp), ALLOCATABLE :: reference(:, :), sab(:, :), work(:, :, :)
++
++   CALL cp2k_init()
++
++   ! All angular channels have the same radial potential. With A at the ECP
++   ! centre the projector sum is the identity on the bra, even for the raised
++   ! shells needed for forces. Absorb each radial Gaussian into the bra and
++   ! compare with ordinary two-centre overlaps, independent of the quadrature.
++   pot%ecp_semi_local = .TRUE.
++   pot%ppl_radius = 100.0_dp
++   pot%sl_lmax = degree
++   pot%npot = 2
++   pot%nrpot = 2
++   pot%apot(1, :) = 1.0_dp
++   pot%apot(2, :) = -2.0_dp
++   pot%bpot(1, :) = 0.4_dp
++   pot%bpot(2, :) = 6.0_dp
++   CALL ecp_init(plan, pot, degree + 1)
++   IF (.NOT. plan%ready) ERROR STOP "Semilocal ECP plan unavailable"
++
++   basis%nset = 1
++   ALLOCATE (basis%lmax(1), basis%npgf(1), basis%zet(np, 1), basis%pgf_radius(np, 1))
++   basis%lmax = degree
++   basis%npgf = np
++   basis%zet(:, 1) = [0.25_dp, 12.0_dp]
++   basis%pgf_radius = 100.0_dp
++   ld = np*ncoset(degree)
++   ALLOCATE (reference(ld, ld), sab(ld, ld), work(ld, ld, 1))
++   ALLOCATE (basis%first_sgf(1, 1), basis%nsgf_set(1), basis%set_radius(1), basis%sphi(ld, ld))
++   basis%first_sgf = 1
++   basis%nsgf_set = ld
++   basis%set_radius = 100.0_dp
++   basis%sphi = 0.0_dp
++   DO i = 1, ld
++      basis%sphi(i, i) = 1.0_dp
++   END DO
++   ALLOCATE (h(ld, ld), reverse(ld, ld), density(ld, ld))
++   density = 0.0_dp
++   density(1, 1) = 0.5_dp
++   DO i = 0, 4
++      rab = i*[0.75_dp, -0.5_dp, 0.25_dp]
++      IF (i == 3) THEN
++         basis%zet(:, 1) = [1.0e-5_dp, 1.0e6_dp]
++         rab = [0.002_dp, -0.001_dp, 0.0005_dp]
++      ELSE IF (i == 4) THEN
++         pot%bpot(1, :) = 1.0e-5_dp
++         pot%bpot(2, :) = 1.0e6_dp
++         basis%zet(:, 1) = [0.25_dp, 4.0_dp]
++         CALL ecp_init(plan, pot, degree + 1, 1.0e-15_dp)
++      END IF
++      center = ecp_center()
++      h = 0.0_dp
++      reverse = 0.0_dp
++      CALL ecp_collect(center, 1, [1, 2], home, home, zero, -rab, NORM2(rab), basis, basis, h, density)
++      CALL ecp_collect(center, 1, [2, 3], home, home, -rab, zero, NORM2(rab), basis, basis, reverse, density)
++      CALL ecp_evaluate(center, plan, pot, .TRUE., atom_energy)
++      IF (center%count /= 3) ERROR STOP "Shared ECP neighbour not reused"
++      reference = 0.0_dp
++      DO j = 1, pot%npot(0)
++         sab = 0.0_dp
++         CALL overlap(degree, 0, np, basis%pgf_radius(:, 1), basis%zet(:, 1) + pot%bpot(j, 0), &
++                      degree, 0, np, basis%pgf_radius(:, 1), basis%zet(:, 1), &
++                      rab, NORM2(rab), sab, 0, .FALSE., work, ld)
++         reference = reference + pot%apot(j, 0)*sab
++      END DO
++      IF (.NOT. ALL(ieee_is_finite(h))) ERROR STOP "Non-finite semilocal ECP integral"
++      error = MAXVAL(ABS(h - reference)/MAX(1.0_dp, ABS(reference)))
++      WRITE (*, '(A,ES12.4)') "Semilocal ECP overlap error: ", error
++      IF (error > 1.0e-11_dp) ERROR STOP "Semilocal ECP overlap mismatch"
++      IF (.NOT. ALL(ieee_is_finite(reverse))) ERROR STOP "Non-finite swapped ECP integral"
++      error = MAXVAL(ABS(TRANSPOSE(reverse) - reference)/MAX(1.0_dp, ABS(reference)))
++      IF (error > 1.0e-11_dp) ERROR STOP "Semilocal ECP transpose mismatch"
++      IF (ABS(atom_energy - 2*reference(1, 1)) > 1.0e-11_dp) ERROR STOP "Semilocal ECP density mismatch"
++      IF (MAXVAL(ABS(center%sites(2)%gradient - 4*basis%zet(1, 1)*reference(1, 2:4))) > 1.0e-11_dp) THEN
++         ERROR STOP "Semilocal ECP adjoint mismatch"
++      END IF
++   END DO
++   center = ecp_center()
++   h = 0.0_dp
++   pot%bpot(1, :) = 0.4_dp
++   pot%bpot(2, :) = 6.0_dp
++   CALL ecp_init(plan, pot, degree + 1)
++   CALL ecp_collect(center, 1, [1, 2], home, home, zero, [90.0_dp, 0.0_dp, 0.0_dp], 90.0_dp, basis, basis, h, density)
++   CALL ecp_evaluate(center, plan, pot, .FALSE., atom_energy)
++   IF (ANY(h /= 0.0_dp)) ERROR STOP "Screened ECP block is not zero"
++   DEALLOCATE (basis%lmax, basis%npgf, basis%zet, basis%pgf_radius)
++   DEALLOCATE (basis%first_sgf, basis%nsgf_set, basis%set_radius, basis%sphi)
++   DEALLOCATE (reference, sab, work, h, reverse, density)
++   CALL check_response()
++   CALL cp2k_finalize()
++
++CONTAINS
++
++   ! Check two off-centre, contracted s/p shells with distinct signed channels.
++   ! Displacements are ECP minus AO, so dE/dr is minus the AO gradient.
++! **************************************************************************************************
++!> \brief ...
++! **************************************************************************************************
++   SUBROUTINE check_response()
++      REAL(dp), PARAMETER                                :: step = 2.0e-5_dp
++
++      INTEGER                                            :: component, side, sign_
++      REAL(dp)                                           :: direction(3, 2), displaced(3, 2), &
++                                                            e(-1:1), grad(3, 2), r(3, 2), residual
++
++      pot%sl_lmax = 1
++      pot%apot(1, 1) = -0.75_dp
++      pot%nrpot(2, 0) = 0
++      CALL ecp_init(plan, pot, 2)
++      basis%nset = 1
++      ALLOCATE (basis%lmax(1), basis%npgf(1), basis%zet(2, 1), basis%pgf_radius(2, 1))
++      ALLOCATE (basis%first_sgf(1, 1), basis%nsgf_set(1), basis%set_radius(1), basis%sphi(8, 2))
++      basis%lmax = 1
++      basis%npgf = 2
++      basis%zet(:, 1) = [0.35_dp, 3.2_dp]
++      basis%pgf_radius = 20.0_dp
++      basis%first_sgf = 1
++      basis%nsgf_set = 2
++      basis%set_radius = 20.0_dp
++      basis%sphi = 0.0_dp
++      basis%sphi(1:5:4, 1) = [0.9_dp, -0.5_dp]
++      basis%sphi(2:6:4, 2) = [0.5_dp, 0.6_dp]
++      ALLOCATE (h(2, 2), density(2, 2))
++      density = RESHAPE([0.6_dp, 0.1_dp, -0.3_dp, 0.4_dp], [2, 2])
++      r(:, 1) = [-0.4_dp, 0.3_dp, 0.1_dp]
++      r(:, 2) = [0.5_dp, -0.2_dp, 0.8_dp]
++      residual = 0.0_dp
++      DO component = 1, 7
++         direction = 0.0_dp
++         IF (component <= 6) THEN
++            side = (component - 1)/3 + 1
++            direction(MOD(component - 1, 3) + 1, side) = 1.0_dp
++         ELSE
++            direction(1, :) = r(3, :)
++         END IF
++         DO sign_ = -1, 1
++            IF (sign_ == 0 .AND. component > 1) CYCLE
++            displaced = r + sign_*step*direction
++            center = ecp_center()
++            h = 0.0_dp
++            CALL ecp_collect(center, 1, [1, 2], home, home, displaced(:, 1), displaced(:, 2), &
++                             NORM2(displaced(:, 1) - displaced(:, 2)), basis, basis, h, density)
++            CALL ecp_evaluate(center, plan, pot, sign_ == 0, e(sign_))
++            IF (sign_ == 0) THEN
++               grad(:, 1) = center%sites(1)%gradient
++               grad(:, 2) = center%sites(2)%gradient
++            END IF
++         END DO
++         IF (.NOT. ALL(ieee_is_finite(e)) .OR. .NOT. ALL(ieee_is_finite(grad))) ERROR STOP "Non-finite response"
++         residual = MAX(residual, ABS((e(1) - e(-1))/(2*step) + SUM(direction*grad)))
++      END DO
++      WRITE (*, '(A,ES12.4)') "Semilocal ECP response error: ", residual
++      IF (residual > 5.0e-9_dp) ERROR STOP "Semilocal ECP force or shear response mismatch"
++      DEALLOCATE (basis%lmax, basis%npgf, basis%zet, basis%pgf_radius)
++      DEALLOCATE (basis%first_sgf, basis%nsgf_set, basis%set_radius, basis%sphi)
++      DEALLOCATE (h, density)
++   END SUBROUTINE check_response
++END PROGRAM semilocal_ecp_unittest
+diff --git a/src/pseudopotentials/upf_projector_integrals.F b/src/pseudopotentials/upf_projector_integrals.F
+index 054d590b63..f96d21eff1 100644
+--- a/src/pseudopotentials/upf_projector_integrals.F
++++ b/src/pseudopotentials/upf_projector_integrals.F
+@@ -15,10 +15,12 @@
+ MODULE upf_projector_integrals
+    USE ISO_C_BINDING,                   ONLY: C_DOUBLE,&
+                                               C_INT
++   USE ai_cartesian_operators,          ONLY: cartesian_ladder,&
++                                              cartesian_ladder_map
++   USE gaunt_coefficients,              ONLY: real_gaunt_coefficients
+    USE kinds,                           ONLY: dp
+    USE libgrpp,                         ONLY: libgrpp_init
+-   USE mathconstants,                   ONLY: dfac,&
+-                                              fourpi,&
++   USE mathconstants,                   ONLY: fourpi,&
+                                               maxfac
+    USE mathlib,                         ONLY: binomial
+    USE orbital_pointers,                ONLY: indco,&
+@@ -27,6 +29,7 @@ MODULE upf_projector_integrals
+                                               ncoset
+    USE orbital_transformation_matrices, ONLY: init_spherical_harmonics,&
+                                               orbtramat
++   USE spherical_harmonics,             ONLY: y_lm
+    USE upf_types,                       ONLY: atom_upfpot_type,&
+                                               upf_radial_weights
+ #include "../base/base_uses.f90"
+@@ -43,7 +46,7 @@ MODULE upf_projector_integrals
+    END TYPE upf_projector_type
+ 
+    PUBLIC :: upf_projector_type, upf_projector_init, upf_projector_overlap
+-   PUBLIC :: upf_projector_bloch_overlap
++   PUBLIC :: upf_projector_bloch_overlap, projector_angular_factors
+    PUBLIC :: upf_projector_angular_init, upf_projector_product_gaunt
+ 
+    INTERFACE
+@@ -258,11 +261,16 @@ CONTAINS
+ !> \param projectors Angular cache; radial and coupling arrays remain unallocated.
+ ! **************************************************************************************************
+    SUBROUTINE upf_projector_angular_init(lbeta, degree, projectors)
++      USE orbital_pointers, ONLY: coset
+       INTEGER, INTENT(IN)                                :: lbeta(:), degree
+       TYPE(upf_projector_type), INTENT(OUT)              :: projectors
+ 
+-      INTEGER                                            :: a, b, i, k, l, lambda, m, p, powers(3), s
+-      REAL(dp), ALLOCATABLE                              :: moments(:, :)
++      INTEGER, PARAMETER                                 :: xyz(3) = [4, 2, 3]
++
++      INTEGER                                            :: axis, i, j, k, l, m, n, nh, p, &
++                                                            powers(3), previous, s
++      INTEGER, POINTER                                   :: count_(:, :), source(:, :, :)
++      REAL(dp), POINTER                                  :: factor(:, :, :)
+ 
+       CPASSERT(degree >= 0 .AND. SIZE(lbeta) > 0)
+       CPASSERT(ALL(lbeta >= 0))
+@@ -289,28 +297,33 @@ CONTAINS
+       ALLOCATE (projectors%gaunt(ncoset(degree), (projectors%lmax + 1)**2, &
+                                  (projectors%harmonic_max + 1)**2))
+       projectors%gaunt = 0.0_dp
+-      DO s = 1, ncoset(degree)
+-         k = SUM(indco(:, s))
+-         DO l = 0, projectors%lmax
+-            IF (.NOT. ANY(lbeta == l)) CYCLE
+-            DO lambda = MAX(0, l - k), l + k
+-               IF (MODULO(k + l + lambda, 2) /= 0) CYCLE
+-               ALLOCATE (moments(nco(l), nco(lambda)))
+-               DO b = 1, nco(lambda)
+-                  DO a = 1, nco(l)
+-                     powers = indco(:, s) + indco(:, ncoset(l - 1) + a) + indco(:, ncoset(lambda - 1) + b)
+-                     moments(a, b) = 0.0_dp
+-                     IF (ALL(MODULO(powers, 2) == 0)) THEN
+-                        moments(a, b) = fourpi*PRODUCT(dfac(powers - 1))/dfac(SUM(powers) + 1)
+-                     END IF
+-                  END DO
+-               END DO
+-               projectors%gaunt(s, l*l + 1:(l + 1)**2, lambda*lambda + 1:(lambda + 1)**2) = &
+-                  MATMUL(MATMUL(orbtramat(l)%slm, moments), TRANSPOSE(orbtramat(lambda)%slm))
+-               DEALLOCATE (moments)
++      DO p = 1, projectors%nproj
++         i = projectors%angular_index(p)
++         projectors%gaunt(1, i, i) = 1.0_dp
++      END DO
++      IF (degree == 0) RETURN
++
++      ! Multiplication by a direction cosine couples only l to l+/-1,
++      ! with at most two magnetic partners each. Build the angular moments
++      ! recursively rather than subtracting large Cartesian expansions.
++      nh = projectors%harmonic_max
++      CALL real_gaunt_coefficients(factor, nh, 1, nh, source, count_)
++      factor = SQRT(fourpi/3.0_dp)*factor
++      DO s = 2, ncoset(degree)
++         powers = indco(:, s)
++         k = SUM(powers)
++         axis = MAXLOC(powers, DIM=1)
++         powers(axis) = powers(axis) - 1
++         previous = coset(powers(1), powers(2), powers(3))
++         axis = xyz(axis)
++         DO i = 1, (k + projectors%lmax + 1)**2
++            DO n = 1, count_(i, axis)
++               j = source(i, axis, n)
++               projectors%gaunt(s, :, i) = projectors%gaunt(s, :, i) + factor(i, axis, j)*projectors%gaunt(previous, :, j)
+             END DO
+          END DO
+       END DO
++      DEALLOCATE (factor, source, count_)
+    END SUBROUTINE upf_projector_angular_init
+ 
+ ! **************************************************************************************************
+@@ -341,53 +354,37 @@ CONTAINS
+    END SUBROUTINE upf_projector_product_gaunt
+ 
+ ! **************************************************************************************************
+-!> \brief Evaluate <Cartesian Gaussian|beta_i Y_lm> and AO-center derivatives.
+-!> \param projectors Immutable prepared data.
+-!> \param la Largest AO Cartesian degree (all degrees 0..la are returned).
+-!> \param zeta Primitive Gaussian exponents.
+-!> \param rac Projector center minus AO center, as in ai_overlap.
+-!> \param nder Maximum derivative degree, or moment degree in moment mode.
+-!> \param integrals Primitive-major AO order, original radial/m order, coset derivative order.
+-!> \param moment_origin Optional AO center minus moment reference; requests moments
+-!>        instead of derivatives, in the same coset ordering including the overlap.
++!> \brief Angular projection of Cartesian monomials and translation to the
++!>        basis centre, common to UPF projectors and semilocal ECPs.
++!> \param projectors Precomputed angular products.
++!> \param degree Maximum Cartesian degree including derivatives.
++!> \param rac Projector centre minus basis centre.
++!> \param angular Coefficients of the modified spherical Bessel functions.
++!> \param shift Cartesian translation from projector to basis centre.
+ ! **************************************************************************************************
+-   SUBROUTINE upf_projector_overlap(projectors, la, zeta, rac, nder, integrals, moment_origin)
++   SUBROUTINE projector_angular_factors(projectors, degree, rac, angular, shift)
+       TYPE(upf_projector_type), INTENT(IN)               :: projectors
+-      INTEGER, INTENT(IN)                                :: la
+-      REAL(KIND=dp), INTENT(IN)                          :: zeta(:), rac(3)
+-      INTEGER, INTENT(IN)                                :: nder
+-      REAL(KIND=dp), INTENT(OUT)                         :: integrals(:, :, :)
+-      REAL(KIND=dp), INTENT(IN), OPTIONAL                :: moment_origin(3)
++      INTEGER, INTENT(IN)                                :: degree
++      REAL(dp), INTENT(IN)                               :: rac(3)
++      REAL(dp), ALLOCATABLE, INTENT(OUT)                 :: angular(:, :, :), shift(:, :)
+ 
+-      INTEGER                                            :: a(3), axis, b(3), degree, deriv(3), i, &
+-                                                            id, ip, j, k, l, lambda, nb, nc, nh, &
+-                                                            nr, p, power, s, shifted(3), step, t
+-      REAL(KIND=dp)                                      :: alpha, direction(3), distance, factor
+-      REAL(KIND=dp), ALLOCATABLE :: angular(:, :, :), cartesian(:, :), centered(:, :), &
+-         coeff(:, :), envelope(:), harmonics(:), monomials(:), next_coeff(:), radial(:, :, :), &
+-         radial_power(:), radial_work(:), shift(:, :)
++      INTEGER                                            :: a(3), axis, b(3), i, l, lambda, m, nc, &
++                                                            nh, s, t
++      REAL(dp)                                           :: direction(3), distance, factor
++      REAL(dp), ALLOCATABLE                              :: harmonics(:)
+ 
+-      degree = la + nder
+-      CPASSERT(la >= 0 .AND. nder >= 0)
+       CPASSERT(degree <= projectors%degree)
+-      CPASSERT(ALL(zeta > 0.0_dp))
+-      CPASSERT(SIZE(integrals, 1) == SIZE(zeta)*ncoset(la))
+-      CPASSERT(SIZE(integrals, 2) == projectors%nproj)
+-      CPASSERT(SIZE(integrals, 3) == ncoset(nder))
+       nc = ncoset(degree)
+       nh = degree + projectors%lmax
+-      nr = SIZE(projectors%r)
+-      nb = SIZE(projectors%weighted_beta, 2)
+-      ALLOCATE (harmonics((nh + 1)**2), monomials(ncoset(nh)))
++      ALLOCATE (harmonics((nh + 1)**2))
+       distance = NORM2(rac)
+       direction = [0.0_dp, 0.0_dp, 1.0_dp]
+       IF (distance > 0.0_dp) direction = -rac/distance
+-      DO i = 1, ncoset(nh)
+-         monomials(i) = PRODUCT(direction**indco(:, i))
+-      END DO
+       DO l = 0, nh
+-         harmonics(l*l + 1:(l + 1)**2) = &
+-            MATMUL(orbtramat(l)%slm, monomials(ncoset(l - 1) + 1:ncoset(l)))
++         DO m = -l, l
++            i = l*l + l + 1 + m
++            CALL y_lm(RESHAPE(direction, [3, 1]), harmonics(i:i), l, m)
++         END DO
+       END DO
+       ALLOCATE (angular(nc, (projectors%lmax + 1)**2, 0:nh))
+       DO lambda = 0, nh
+@@ -411,9 +408,59 @@ CONTAINS
+             shift(t, s) = factor
+          END DO
+       END DO
++   END SUBROUTINE projector_angular_factors
++
++! **************************************************************************************************
++!> \brief Evaluate <Cartesian Gaussian|beta_i Y_lm> and AO-center derivatives.
++!> \param projectors Immutable prepared data.
++!> \param la Largest AO Cartesian degree (all degrees 0..la are returned).
++!> \param zeta Primitive Gaussian exponents.
++!> \param rac Projector center minus AO center, as in ai_overlap.
++!> \param nder Maximum derivative degree, or moment degree in moment mode.
++!> \param integrals Primitive-major AO order, original radial/m order, coset derivative order.
++!> \param moment_origin Optional AO center minus moment reference; requests moments
++!>        instead of derivatives, in the same coset ordering including the overlap.
++! **************************************************************************************************
++   SUBROUTINE upf_projector_overlap(projectors, la, zeta, rac, nder, integrals, moment_origin)
++      TYPE(upf_projector_type), INTENT(IN)               :: projectors
++      INTEGER, INTENT(IN)                                :: la
++      REAL(KIND=dp), INTENT(IN)                          :: zeta(:), rac(3)
++      INTEGER, INTENT(IN)                                :: nder
++      REAL(KIND=dp), INTENT(OUT)                         :: integrals(:, :, :)
++      REAL(KIND=dp), INTENT(IN), OPTIONAL                :: moment_origin(3)
++
++      INTEGER                                            :: a(3), axis, degree, deriv(3), i, id, ip, &
++                                                            j, k, lambda, nb, nc, nh, nr, p, &
++                                                            power, s, shifted(3), step, t
++      INTEGER, ALLOCATABLE                               :: map(:, :, :)
++      REAL(KIND=dp)                                      :: alpha, distance, factor
++      REAL(KIND=dp), ALLOCATABLE :: angular(:, :, :), cartesian(:, :), centered(:, :), &
++         coeff(:, :), envelope(:), next_coeff(:), radial(:, :, :), radial_power(:), &
++         radial_work(:), shift(:, :)
++
++      degree = la + nder
++      CPASSERT(la >= 0 .AND. nder >= 0)
++      CPASSERT(degree <= projectors%degree)
++      CPASSERT(ALL(zeta > 0.0_dp))
++      CPASSERT(SIZE(integrals, 1) == SIZE(zeta)*ncoset(la))
++      CPASSERT(SIZE(integrals, 2) == projectors%nproj)
++      CPASSERT(SIZE(integrals, 3) == ncoset(nder))
++      nc = ncoset(degree)
++      nh = degree + projectors%lmax
++      nr = SIZE(projectors%r)
++      nb = SIZE(projectors%weighted_beta, 2)
++      distance = NORM2(rac)
++      CALL projector_angular_factors(projectors, degree, rac, angular, shift)
+       ALLOCATE (radial(0:degree, nb, 0:nh), radial_work(nr), radial_power(nr), envelope(nr))
+       ALLOCATE (centered(nc, projectors%nproj), cartesian(nc, projectors%nproj))
+-      ALLOCATE (coeff(0:degree, 3), next_coeff(0:degree))
++      IF (nder == 1) THEN
++         ALLOCATE (map(4, ncoset(la), 3))
++         DO axis = 1, 3
++            CALL cartesian_ladder_map(la, 0, axis, map(:, :, axis))
++         END DO
++      ELSE IF (nder > 1) THEN
++         ALLOCATE (coeff(0:degree, 3), next_coeff(0:degree))
++      END IF
+       integrals = 0.0_dp
+       DO ip = 1, SIZE(zeta)
+          alpha = zeta(ip)
+@@ -441,7 +488,19 @@ CONTAINS
+             END DO
+          END DO
+          cartesian(:, :) = MATMUL(shift, centered)
+-         DO id = 1, ncoset(nder)
++         i = (ip - 1)*ncoset(la) + 1
++         j = ip*ncoset(la)
++         integrals(i:j, :, 1) = cartesian(:ncoset(la), :)
++         IF (nder == 1) THEN
++            DO axis = 1, 3
++               factor = 0.0_dp
++               IF (PRESENT(moment_origin)) factor = moment_origin(axis)
++               CALL cartesian_ladder(cartesian, integrals(i:j, :, axis + 1), map(:, :, axis), &
++                                     .NOT. PRESENT(moment_origin), alpha, factor, .FALSE.)
++            END DO
++            CYCLE
++         END IF
++         DO id = 2, ncoset(nder)
+             deriv = indco(:, id)
+             DO t = 1, ncoset(la)
+                a = indco(:, t)
+diff --git a/tests/UNIT_TESTS b/tests/UNIT_TESTS
+index d251108b1c..b9766e756a 100644
+--- a/tests/UNIT_TESTS
++++ b/tests/UNIT_TESTS
+@@ -31,6 +31,7 @@ upf_inverse_unittest
+ xc_semilocal_unittest
+ skala_periodic_partition_unittest
+ upf_projector_integrals_unittest
++semilocal_ecp_unittest
+ upf_local_integrals_unittest
+ gapw_unittest
+ qs_fod_unittest
