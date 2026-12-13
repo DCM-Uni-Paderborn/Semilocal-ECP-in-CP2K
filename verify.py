@@ -51,6 +51,15 @@ for group in ("cpu/small", "cpu/large", "h100/placement", "h100/calibration", "h
             require(choice == winner == rec["choice"], key)
     require(not by_method, list(by_method))
 
+primitive = {r["method"]: float(r["ppl"]) for r in rows("comparison.csv") if r["case"] == "sbh64"}
+require(round(primitive["libgrpp"], 1) == 395.3, "primitive libgrpp time")
+require(round(primitive["libecpint"], 2) == 19.16, "primitive libecpint time")
+trajectory = {r["method"]: r for r in rows("nve100.csv")}
+for method in ("gaunt", "libecpint"):
+    r = trajectory[method]
+    require(int(r["steps"]) == 200 and float(r["max_diff_total"]) == 0, "ICl trajectory")
+    require(round(float(r["range_ha"]), 8) == 2.78e-6, "ICl energy range")
+
 operators = rows("operators.csv")
 checks = rows("regressions.csv")
 for build, soc, count in (("scalar", False, 41), ("extended", False, 44), ("extended", True, 38)):

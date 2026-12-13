@@ -18,7 +18,7 @@ relativistic error bounds and a finite-difference force.
 | Table 1, contracted libecpint vs center-wise CP2K | [8 to 32 molecules and Rn36](data/cpu/small), [64 molecules](data/cpu/large) |
 | Table 2, same H100 node and same non-ECP settings | [Host vs device](data/h100/placement) |
 | Figure 1, device selection | [Calibration](data/h100/calibration), [test](data/h100/selection) |
-| Primitive interfaces and additional controls | [Summary](data/comparison.csv) |
+| Primitive libgrpp and libecpint interfaces, 256 atoms | [Potential times](data/comparison.csv) |
 | Cold starts against libgrpp | [Center-wise](data/cold.csv), [contracted](data/contracted.csv) |
 | Microcanonical ICl and precision | [100 fs trajectory summary](data/nve100.csv), [rounded factors](data/precision.csv) |
 | Relativistic checks | [Matrix elements](data/operators.csv), [energies and forces](data/molecules.csv) |
