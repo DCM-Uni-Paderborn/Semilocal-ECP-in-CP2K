@@ -3,5 +3,11 @@
   "libecpint": "1.1.0",
   "libgrpp_examples": "6e63e88f75385b811837efbbb143b2dcd83b00e8",
   "scalar_cuda": "12.8",
-  "grpp_cuda": "13.2"
+  "grpp_cuda": "13.2",
+  "cp2k_upf": "6a5c691abf1619e81ce0c676646b99c50da0c2db",
+  "pseudodojo_fr": "7aa01a3fcf5ad226caf25bd387a9be9612be9f27",
+  "sirius": "8d7c89e590c98ce02bd61681767a18013643c92d",
+  "qe": "7.5",
+  "upf_cuda": "13.2",
+  "qr_cuda": "13.2"
 }

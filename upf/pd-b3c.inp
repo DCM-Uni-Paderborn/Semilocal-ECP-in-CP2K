@@ -1,0 +1,224 @@
+&GLOBAL
+  PRINT_LEVEL MEDIUM
+  PROJECT BrCl
+  RUN_TYPE ENERGY_FORCE
+  &TIMINGS
+    THRESHOLD 0
+  &END TIMINGS
+&END GLOBAL
+
+&FORCE_EVAL
+  METHOD QUICKSTEP
+  STRESS_TENSOR ANALYTICAL
+  &DFT
+    BASIS_SET_FILE_NAME BASIS_MOLOPT_UZH_2026.2
+    &MGRID
+      CUTOFF 900
+      REL_CUTOFF 140
+    &END MGRID
+    &QS
+      EPS_DEFAULT 1.E-12
+      METHOD GPW
+    &END QS
+    &SCF
+      ADDED_MOS -1
+      EPS_EIGVAL 1.E-11
+      EPS_SCF 1.E-10
+      MAX_SCF 100
+      SCF_GUESS ATOMIC
+      &DIAGONALIZATION
+      &END DIAGONALIZATION
+      &MIXING
+        ALPHA 0.18
+        NBROYDEN 7
+        METHOD PULAY_MIXING
+      &END MIXING
+    &END SCF
+    &SOC
+      METHOD SELF_CONSISTENT
+    &END SOC
+    &XC
+      &XC_FUNCTIONAL PBE
+      &END XC_FUNCTIONAL
+    &END XC
+  &END DFT
+  &PRINT
+    &STRESS_TENSOR ON
+    &END STRESS_TENSOR
+    &FORCES ON
+    &END FORCES
+  &END PRINT
+  &SUBSYS
+    &CELL
+      ABC 7 7 7
+    &END CELL
+    &COORD
+      Cl 3.40 3.44 2.3900000
+      Br 3.60 3.56 4.53
+    &END COORD
+    &KIND Cl
+      &BASIS
+        38
+        1 0 1 1 1 1
+        8 1.0 1.0
+        1 0 1 1 1 1
+        3.2 1.0 1.0
+        1 0 1 1 1 1
+        1.28 1.0 1.0
+        1 0 1 1 1 1
+        0.512 1.0 1.0
+        1 0 1 1 1 1
+        0.2048 1.0 1.0
+        1 0 1 1 1 1
+        0.08192 1.0 1.0
+        3 2 2 1 1
+        4 1.0
+        3 2 2 1 1
+        1.6 1.0
+        3 2 2 1 1
+        0.64 1.0
+        3 2 2 1 1
+        0.256 1.0
+        3 2 2 1 1
+        0.1024 1.0
+        4 3 3 1 1
+        2 1.0
+        4 3 3 1 1
+        0.72 1.0
+        4 3 3 1 1
+        0.26 1.0
+        1 0 1 1 1 1
+        12.8 1.0 1.0
+        1 0 1 1 1 1
+        5.06 1.0 1.0
+        1 0 1 1 1 1
+        2.02 1.0 1.0
+        1 0 1 1 1 1
+        0.81 1.0 1.0
+        1 0 1 1 1 1
+        0.324 1.0 1.0
+        3 2 2 1 1
+        8 1.0
+        3 2 2 1 1
+        2.53 1.0
+        3 2 2 1 1
+        1.012 1.0
+        3 2 2 1 1
+        0.405 1.0
+        4 3 3 1 1
+        4 1.0
+        4 3 3 1 1
+        1.2 1.0
+        4 3 3 1 1
+        0.43 1.0
+        5 4 4 1 1
+        2 1.0
+        5 4 4 1 1
+        0.8 1.0
+        5 4 4 1 1
+        0.32 1.0
+        3 2 2 1 1
+        13 1.0
+        4 3 3 1 1
+        6 1.0
+        4 3 3 1 1
+        0.155 1.0
+        5 4 4 1 1
+        4 1.0
+        5 4 4 1 1
+        0.204 1.0
+        6 5 5 1 1
+        2.8 1.0
+        6 5 5 1 1
+        1.4 1.0
+        6 5 5 1 1
+        0.7 1.0
+        6 5 5 1 1
+        0.35 1.0
+      &END BASIS
+      POTENTIAL UPF Cl_r.upf
+    &END KIND
+    &KIND Br
+      &BASIS
+        38
+        1 0 1 1 1 1
+        8 1.0 1.0
+        1 0 1 1 1 1
+        3.2 1.0 1.0
+        1 0 1 1 1 1
+        1.28 1.0 1.0
+        1 0 1 1 1 1
+        0.512 1.0 1.0
+        1 0 1 1 1 1
+        0.2048 1.0 1.0
+        1 0 1 1 1 1
+        0.08192 1.0 1.0
+        3 2 2 1 1
+        4 1.0
+        3 2 2 1 1
+        1.6 1.0
+        3 2 2 1 1
+        0.64 1.0
+        3 2 2 1 1
+        0.256 1.0
+        3 2 2 1 1
+        0.1024 1.0
+        4 3 3 1 1
+        2 1.0
+        4 3 3 1 1
+        0.72 1.0
+        4 3 3 1 1
+        0.26 1.0
+        1 0 1 1 1 1
+        12.8 1.0 1.0
+        1 0 1 1 1 1
+        5.06 1.0 1.0
+        1 0 1 1 1 1
+        2.02 1.0 1.0
+        1 0 1 1 1 1
+        0.81 1.0 1.0
+        1 0 1 1 1 1
+        0.324 1.0 1.0
+        3 2 2 1 1
+        8 1.0
+        3 2 2 1 1
+        2.53 1.0
+        3 2 2 1 1
+        1.012 1.0
+        3 2 2 1 1
+        0.405 1.0
+        4 3 3 1 1
+        4 1.0
+        4 3 3 1 1
+        1.2 1.0
+        4 3 3 1 1
+        0.43 1.0
+        5 4 4 1 1
+        2 1.0
+        5 4 4 1 1
+        0.8 1.0
+        5 4 4 1 1
+        0.32 1.0
+        3 2 2 1 1
+        13 1.0
+        4 3 3 1 1
+        6 1.0
+        4 3 3 1 1
+        0.155 1.0
+        5 4 4 1 1
+        4 1.0
+        5 4 4 1 1
+        0.204 1.0
+        6 5 5 1 1
+        2.8 1.0
+        6 5 5 1 1
+        1.4 1.0
+        6 5 5 1 1
+        0.7 1.0
+        6 5 5 1 1
+        0.35 1.0
+      &END BASIS
+      POTENTIAL UPF Br_r.upf
+    &END KIND
+  &END SUBSYS
+&END FORCE_EVAL

@@ -12,3 +12,6 @@ __pycache__/
 *.sty
 *.pdf
 toc.txt
+upf/*.upf
+upf/*_r.json
+upf/run-*/

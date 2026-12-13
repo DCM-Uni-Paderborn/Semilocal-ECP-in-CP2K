@@ -1,0 +1,91 @@
+{
+  "control": {
+    "processing_unit": "cpu",
+    "print_forces": true,
+    "print_stress": true,
+    "verbosity": 1,
+    "mpi_grid_dims": [
+      2,
+      2
+    ],
+    "std_evp_solver_name": "scalapack",
+    "gen_evp_solver_name": "scalapack"
+  },
+  "iterative_solver": {
+    "num_steps": 30,
+    "subspace_size": 4,
+    "type": "davidson",
+    "converge_by_energy": 1,
+    "energy_tolerance": 0.00001
+  },
+  "mixer": {
+    "type": "anderson",
+    "beta": 0.45,
+    "max_history": 8
+  },
+  "parameters": {
+    "electronic_structure_method": "pseudopotential",
+    "xc_functionals": [
+      "XC_GGA_X_PBE",
+      "XC_GGA_C_PBE"
+    ],
+    "smearing_width": 0.0005,
+    "use_symmetry": false,
+    "num_mag_dims": 3,
+    "so_correction": true,
+    "gk_cutoff": 10,
+    "pw_cutoff": 21,
+    "energy_tol": 1e-9,
+    "density_tol": 1e-7,
+    "num_dft_iter": 90,
+    "ngridk": [
+      1,
+      1,
+      1
+    ],
+    "num_bands": 22
+  },
+  "unit_cell": {
+    "lattice_vectors": [
+      [
+        13.228082930199502,
+        0,
+        0
+      ],
+      [
+        0,
+        13.228082930199502,
+        0
+      ],
+      [
+        0,
+        0,
+        13.228082930199502
+      ]
+    ],
+    "atom_types": [
+      "Cl",
+      "Br"
+    ],
+    "atom_files": {
+      "Cl": "../Cl_r.json",
+      "Br": "../Br_r.json"
+    },
+    "atoms": {
+      "Cl": [
+        [
+          0.4857142857142857,
+          0.49142857142857144,
+          0.34142857142857147
+        ]
+      ],
+      "Br": [
+        [
+          0.5142857142857143,
+          0.5085714285714286,
+          0.6471428571428571
+        ]
+      ]
+    }
+  }
+}

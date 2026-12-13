@@ -1,0 +1,21 @@
+&CONTROL
+ calculation='scf', prefix='cell', pseudo_dir='../', outdir='./', disk_io='none',
+ tprnfor=.true., tstress=.true., verbosity='high'
+/
+&SYSTEM
+ ibrav=1, celldm(1)=13.228082930199502, nat=2, ntyp=2,
+ ecutwfc=64, ecutrho=289, input_dft='PBE',
+ noncolin=.true., lspinorb=.true., occupations='fixed', nosym=.true.,
+ nbnd=22
+/
+&ELECTRONS
+ conv_thr=1.0d-11, mixing_beta=0.35, electron_maxstep=100
+/
+ATOMIC_SPECIES
+Cl 35.453 Cl_r.upf
+Br 79.904 Br_r.upf
+ATOMIC_POSITIONS crystal
+Cl 0.4857142857142857 0.49142857142857144 0.34142857142857147
+Br 0.5142857142857143 0.5085714285714286 0.6471428571428571
+K_POINTS automatic
+1 1 1 0 0 0

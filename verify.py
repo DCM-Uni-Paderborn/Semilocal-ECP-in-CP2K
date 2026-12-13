@@ -91,3 +91,67 @@ fd = (Decimal(hydrogen["minus"]["energy_ha"]) - Decimal(hydrogen["plus"]["energy
 error = abs(fd - Decimal(hydrogen["gapw"]["fy"]))
 print("GAPW H2O force error (Ha/bohr)", error)
 require(error < Decimal("2.3e-8"), "force")
+
+qr = rows("qr.csv")
+for platform, expected in (("CPU", (4.152, 1.335)), ("H100", (0.345, 0.312))):
+    for mode, seconds in zip(("original", "qr"), expected):
+        pair = [r for r in qr if r["platform"] == platform and r["mode"] == mode]
+        require(len(pair) == 3 and {r["rep"] for r in pair} == {"1", "2", "3"}, mode)
+        require(all(r["steps"] == "1" for r in pair), "QR restart")
+        require(all(r["rank"] == ("59/59" if mode == "qr" else "") for r in pair), "rank")
+        times = [float(r["ecp_s"]) for r in pair]
+        total = [float(r["cp2k_s"]) for r in pair]
+        memory = median(int(r["gpu_mib"]) for r in pair)
+        require(round(median(times), 3) == seconds, (platform, mode, times))
+        if platform == "CPU":
+            require(median(total) == (13.512 if mode == "qr" else 16.328), "CPU timer")
+        else:
+            require(memory == (1996 if mode == "qr" else 2316), "device memory")
+        print(platform, mode, "semilocal", median(times), "total", median(total), "GPU MiB", memory)
+require(max(abs(float(r["dE"])) for r in qr) < 4.6e-12, "QR energy")
+
+records = rows("upf.csv")
+upf = {(r["program"], r["platform"], r["input"]): r for r in records}
+require(len(upf) == len(records) == 27, "BrCl record count")
+for r in records:
+    require((root / "upf" / r["input"]).is_file(), r["input"])
+    require(int(r["steps"]) > 0 and isfinite(float(r["energy_ha"])), "BrCl energy")
+
+
+def value(name, field="energy_ha", code="CP2K", device="CPU"):
+    return Decimal(upf[code, device, name][field])
+
+
+matched = ["pd-b1", "pd-b2", "pd-b3c", "nl-pt", "nl-pt-kp", "nl-sc", "nl-sc-kp"]
+for fields, tol in (
+    (["energy_ha"], "9e-14"),
+    ([a + "_f" + i for a in ("cl", "br") for i in "xyz"], "1.1e-11"),
+    (["s" + i + j for i in "xyz" for j in "xyz"], "3.1e-7"),
+):
+    errors = [
+        abs(value(name + ".inp", field) - value(name + ".inp", field, device="H100"))
+        for name in matched for field in fields
+    ]
+    require(max(errors) < Decimal(tol), fields)
+    print("BrCl CPU vs H100", fields[0], "and related components", max(errors))
+
+for base in ("nl-pt", "nl-sc"):
+    force = (value(base + "-zm.inp") - value(base + "-zp.inp")) * Decimal("0.52917720859") / Decimal("2e-4")
+    hartree = Decimal(2) * Decimal("10973731.568527") * Decimal("6.62606896e-34") * 299792458
+    stress = (value(base + "-shrink.inp") - value(base + "-grow.inp")) * hartree
+    stress /= Decimal("4e-5") * Decimal("7e-10")**3 * Decimal("1e5")
+    df = abs(force - value(base + ".inp", "cl_fz"))
+    ds = abs(stress - value(base + ".inp", "szz"))
+    require(df < Decimal("3.2e-9") and ds < Decimal("0.0018"), (base, df, ds))
+    if base == "nl-pt":
+        old = abs(force - value(base + ".inp", "cl_fz", "CP2K-control"))
+        require(Decimal("1.13e-4") < old < Decimal("1.15e-4"), "moving-core control")
+    print("BrCl central differences", base, "force and stress errors", df, ds)
+
+for code, stem, ext, target in (("QE", "nl-qe", ".in", "0.077"), ("SIRIUS", "pd-pw", ".json", "0.204")):
+    high = value(stem + "10" + ext, code=code)
+    low = value(stem + "8" + ext, code=code)
+    require(Decimal("1.1e-5") < low - high < Decimal("1.2e-5"), "plane-wave cutoff")
+    differences = [(value(name + ".inp") - high) * 1000 for name in matched[:3]]
+    require(round(differences[-1], 3) == Decimal(target), code)
+    print("BrCl CP2K minus", code, "in mHa", *differences)
