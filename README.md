@@ -27,6 +27,7 @@ and finite-difference forces and stress.
 | Relativistic checks | [Matrix elements](data/operators.csv), [energies and forces](data/molecules.csv) |
 | Radial compression with pivoted QR | [Rn100](data/qr.csv), [paired test](#radial-compression) |
 | Channel ranks and microcanonical Rn2 | [Prefix scan](data/rn-prefix.csv), [QR and SVD selections](data/rn-spectral.csv), [trajectories](data/rn-nve.csv), [protocol](#channel-ranks-and-dynamics) |
+| Reusing a radial rule | [Single geometries](data/rule-timings.csv), [Rn2 trajectories](data/rule-md.csv), [lookup trace](data/rule-trace.txt), [protocol](#reusing-a-radial-rule) |
 | Fixed-geometry matrix retention on B200 | [Rn100](data/b200/retention.csv), [protocol](#matrix-retention) |
 | Relativistic UPF including core response | [BrCl](data/upf.csv), [inputs](upf) |
 | CP2K regression tests | [Individual checks](data/regressions.csv) |
@@ -222,6 +223,47 @@ differences of each force component, to the uncompressed trajectory.
 The collector also checks the selected indices and number of radii
 used at every step of the two union runs. The comparisons are restricted
 to the common pivot sequence and the two selection methods tested.
+
+## Reusing a radial rule
+
+This experiment uses a later native implementation, independent of the
+patches above. Fetch [CP2K PR 6971](https://github.com/cp2k/cp2k/pull/6971)
+with `git fetch https://github.com/cp2k/cp2k.git refs/pull/6971/head`.
+Check out the exact `radial_reuse.cp2k_base` in [versions.json](versions.json).
+Build `cp2k.psmp` for the CPU and, separately, with CUDA for SM 100.
+Keep the builds separate. Use the same libraries and options within each
+pair, with one MPI rank and one BLAS thread. Put [ECP_BASIS_POT](inputs/ECP_BASIS_POT)
+in each fresh run directory.
+
+1. **Base** is the unmodified pinned source. For **adaptive**, apply
+   [rule-adaptive.patch](code/rule-adaptive.patch) with `git apply --index`.
+   Check the resulting `git write-tree` against `adaptive_tree`.
+   This combines QR rank selection with reuse between matrix and force
+   evaluation. It does not retain rules between MD steps.
+2. Run [64 SbH3](inputs/sbh64-rule.inp) and [Rn150](inputs/rn150.inp).
+   Generate a converged wavefunction once per system with the base build
+   and `SCF_GUESS ATOMIC`. Copy the same project restart into each fresh
+   directory and run the supplied input unchanged. The recorded SHA-256
+   hashes identify the actual inputs, basis file and shared starting
+   wavefunctions. Regenerated orbitals need not be bitwise identical.
+   Check the SCF counts before comparing. Use eight pinned EPYC 9965 cores
+   on CPU or four EPYC 9755 cores with one B200. Run three pairs, with
+   adaptive first in the second pair. [Times](data/rule-timings.csv) are
+   the maximum total column in seconds for `build_core_ppl`,
+   `build_core_ppl_forces`, `pw_grid_sort` and `CP2K`. Sum the first two
+   per run before taking the median. No grid optimization patch is applied.
+3. For the [48-step Rn2 trajectory](inputs/rn-rule-md.inp), compare
+   **adaptive** (rebuild) with **adaptive** plus [rule-keep.patch](code/rule-keep.patch)
+   (retain, `retained_tree`). Use two OpenMP threads on the CPU and start
+   from the supplied positions and velocities, without a restart.
+   [Step records](data/rule-md.csv) contain potential energies in Ha,
+   forces in Ha/bohr and CP2K's energy drift per atom in K. Step zero is
+   the initial force evaluation. The 240-step series uses different
+   initial conditions and is not the reference for this comparison.
+4. Only for the diagnostic, apply [rule-trace.patch](code/rule-trace.patch)
+   on top of **retain**, rebuild and repeat the short trajectory.
+   The [trace](data/rule-trace.txt) gives the operation, number of nodes
+   and allocation flag for the channel couplings, in output order.
 
 ## B200 arithmetic (Table 3)
 

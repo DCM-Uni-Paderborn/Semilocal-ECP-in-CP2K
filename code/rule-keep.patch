@@ -1,0 +1,29 @@
+diff --git a/src/core_ppl.F b/src/core_ppl.F
+index bf5c1b4dc3..3c0a918e9c 100644
+--- a/src/core_ppl.F
++++ b/src/core_ppl.F
+@@ -734,8 +734,9 @@ CONTAINS
+       CALL neighbor_list_iterator_release(ap_iterator)
+ 
+       IF (ALLOCATED(centers)) DEALLOCATE (centers)
++      ! Only the angular projections depend on the current positions.
++      ! Keep the radial rules in qs_env; ecp_compress checks their inputs on every build.
+       IF (calculate_forces .AND. ALLOCATED(cache)) DEALLOCATE (cache)
+-      IF (calculate_forces .AND. ALLOCATED(rules)) DEALLOCATE (rules)
+       DEALLOCATE (basis_set_list)
+ 
+       ! The scalar outer-core correction uses the total density before UKS restoration.
+diff --git a/src/pseudopotentials/semilocal_ecp_unittest.F b/src/pseudopotentials/semilocal_ecp_unittest.F
+index 84c38a0a55..d86ffdfcc1 100644
+--- a/src/pseudopotentials/semilocal_ecp_unittest.F
++++ b/src/pseudopotentials/semilocal_ecp_unittest.F
+@@ -354,6 +354,9 @@ CONTAINS
+          DO sign_ = -1, 1
+             IF (sign_ == 0 .AND. component > 1) CYCLE
+             displaced = r + sign_*step*direction
++            ! Recreate the plan as in successive MD steps, retaining only the radial rule.
++            CALL ecp_init(plan, pot, 2)
++            CALL ecp_compress(plan, pot, MAXVAL(basis%zet), 1.e8_dp, columns=1.e3_dp, cache=rule)
+             center = ecp_center()
+             h = 0.0_dp
+             CALL ecp_collect(center, 1, [1, 2], home, home, displaced(:, 1), displaced(:, 2), &

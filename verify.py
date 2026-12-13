@@ -164,6 +164,55 @@ for code, stem, ext, target in (("QE", "nl-qe", ".in", "0.077"), ("SIRIUS", "pd-
     require(round(differences[-1], 3) == Decimal(target), code)
     print("BrCl CP2K minus", code, "in mHa", *differences)
 
+def verify_rule_reuse():
+    timings = rows("rule-timings.csv")
+    require(len(timings) == 24, "rule timing count")
+    inputs = {"sbh64": "sbh64-rule.inp", "rn150": "rn150.inp"}
+    # Matrix + forces, CP2K total, then the adaptive grid sort (s).
+    expected = {
+        ("sbh64", "CPU"): ("0.962", "0.472", "21.743", "21.153", "5.303"),
+        ("sbh64", "B200"): ("0.558", "0.440", "20.052", "19.929", "4.919"),
+        ("rn150", "CPU"): ("1.214", "1.102", "9.959", "9.823", "1.761"),
+        ("rn150", "B200"): ("0.856", "0.841", "8.769", "8.765", "1.703"),
+    }
+    starts = {}
+    basis = hashlib.sha256((root / "inputs/ECP_BASIS_POT").read_bytes()).hexdigest()
+    for (system, platform), targets in expected.items():
+        inp = hashlib.sha256((root / "inputs" / inputs[system]).read_bytes()).hexdigest()
+        potential, total = [], []
+        for rule in ("base", "adaptive"):
+            runs = [r for r in timings if (r["system"], r["platform"], r["rule"]) == (system, platform, rule)]
+            require(sorted(r["replicate"] for r in runs) == ["1", "2", "3"], "rule replicates")
+            for r in runs:
+                require(r["input_sha256"] == inp and r["basis_sha256"] == basis, system)
+                seed = r["restart_sha256"]
+                require(len(seed) == 64 and starts.setdefault(system, seed) == seed, "rule restart")
+                require(r["scf_steps"] == ("2" if system == "sbh64" else "1"), "rule SCF")
+            potential.append(median(Decimal(r["matrix_s"]) + Decimal(r["forces_s"]) for r in runs))
+            total.append(median(Decimal(r["total_s"]) for r in runs))
+            if rule == "adaptive":
+                sort_time = median(Decimal(r["sort_s"]) for r in runs)
+        values = (*potential, *total, sort_time)
+        require(values == tuple(map(Decimal, targets)), (system, platform, values))
+        print("Rule timings", system, platform, *values)
+
+    md = rows("rule-md.csv")
+    require(len(md) == 98, "rule trajectory length")
+    runs = [[r for r in md if r["state"] == label] for label in ("rebuild", "retain")]
+    for run in runs:
+        require([int(r["step"]) for r in run] == list(range(49)), "rule MD steps")
+        require(sum(int(r["scf_steps"]) for r in run) == 283, "rule MD SCF count")
+        peak = max(abs(Decimal(r["drift_k_per_atom"])) for r in run[1:])
+        require(round(peak, 8) == Decimal("0.00000746"), "rule MD peak drift")
+    for fields, bound in ((["energy_ha"], 2.85e-14), (["fx1", "fy1", "fz1", "fx2", "fy2", "fz2"], 2.94e-14)):
+        differences = [abs(float(a[k]) - float(b[k])) for a, b in zip(*runs) for k in fields]
+        require(all(x < bound for x in differences), "rule MD " + fields[0])
+        print("Rule MD", fields[0], len(differences), max(differences))
+    trace = (root / "data/rule-trace.txt").read_text().splitlines()
+    require(trace == ["RADIAL_BUILD 51 T"] + ["RADIAL_HIT 51 T"] * 97, "rule trace")
+
+
+verify_rule_reuse()
 runpy.run_path(str(root / "code/b200/verify.py"), run_name="__main__")
 for script in ("radial.py", "b200/retention.py"):
     subprocess.run([sys.executable, "-B", str(root / "code" / script)], check=True)

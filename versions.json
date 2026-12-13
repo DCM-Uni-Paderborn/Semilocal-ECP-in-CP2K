@@ -24,5 +24,12 @@
   "sirius": "8d7c89e590c98ce02bd61681767a18013643c92d",
   "qe": "7.5",
   "upf_cuda": "13.2",
-  "qr_cuda": "13.2"
+  "qr_cuda": "13.2",
+  "radial_reuse": {
+    "cp2k_base": "015871f356f9d2cf0d41055a45454472d0fd035c",
+    "adaptive_tree": "b0cff161b8f1a6c72ffdd50cd8fe37bb3e536f6e",
+    "retained_tree": "98cdbe2a11ba780fff36f933eaa270d4b3b4f0c8",
+    "cpu": "GCC 14.3.0, OpenMPI 5.0.8, OpenBLAS 0.3.30",
+    "gpu": "CUDA 13.5"
+  }
 }

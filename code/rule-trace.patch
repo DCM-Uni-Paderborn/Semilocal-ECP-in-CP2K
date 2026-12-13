@@ -1,0 +1,18 @@
+--- a/src/pseudopotentials/semilocal_ecp.F
++++ b/src/pseudopotentials/semilocal_ecp.F
+@@ -1026,6 +1026,7 @@
+                 cache%zmax == zmax .AND. cache%work == work .AND. cache%width == width .AND. &
+                 (cache%device .EQV. plan%use_device) .AND. ALL(SHAPE(cache%weights) == SHAPE(metric))) THEN
+                IF (ALL(cache%grid == r) .AND. ALL(cache%weights == metric)) THEN
++                  WRITE(*,*) "RADIAL_HIT", SIZE(cache%nodes), ALLOCATED(cache%channels)
+                   ALLOCATE (plan%nodes, SOURCE=cache%nodes)
+                   ALLOCATE (plan%metric, SOURCE=cache%metric)
+                   IF (ALLOCATED(cache%channels)) ALLOCATE (plan%channels, SOURCE=cache%channels)
+@@ -1174,6 +1175,7 @@
+       IF (plan%use_device .AND. ALLOCATED(plan%channels)) CALL pack_channels(plan)
+ #endif
+       IF (PRESENT(cache)) THEN
++         WRITE(*,*) "RADIAL_BUILD", SIZE(plan%nodes), ALLOCATED(plan%channels)
+          cache%degree = degree
+          cache%cutoff = plan%cutoff
+          cache%eps = eps

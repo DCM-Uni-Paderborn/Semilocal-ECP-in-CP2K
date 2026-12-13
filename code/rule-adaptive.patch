@@ -1,0 +1,765 @@
+diff --git a/src/core_ppl.F b/src/core_ppl.F
+index 12414d4cee..bf5c1b4dc3 100644
+--- a/src/core_ppl.F
++++ b/src/core_ppl.F
+@@ -53,7 +53,7 @@ MODULE core_ppl
+                                               nl_sub_iterate
+    USE semilocal_ecp,                   ONLY: &
+         ecp_batch, ecp_cache, ecp_center, ecp_collect, ecp_compress, ecp_cost, ecp_init, ecp_plan, &
+-        ecp_prefer_device, ecp_release, ecp_request, ecp_store_projection, ecp_work
++        ecp_prefer_device, ecp_release, ecp_request, ecp_rule_cache, ecp_store_projection, ecp_work
+    USE upf_local_integrals,             ONLY: upf_local_init,&
+                                               upf_local_matrix,&
+                                               upf_local_ri
+@@ -98,10 +98,11 @@ CONTAINS
+ !> \param deltaR Weighting factors of the derivatives wrt. nuclear positions
+ !> \param atcore ...
+ !> \param cache Displacement-dependent angular projections shared with the force build.
++!> \param rules Radial rules shared by all centres of each ECP kind.
+ ! **************************************************************************************************
+    SUBROUTINE build_core_ppl(matrix_h, matrix_p, force, virial, calculate_forces, use_virial, nder, &
+                              qs_kind_set, atomic_kind_set, particle_set, sab_orb, sac_ppl, &
+-                             nimages, cell_to_index, basis_type, deltaR, atcore, cache)
++                             nimages, cell_to_index, basis_type, deltaR, atcore, cache, rules)
+ 
+       TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrix_h, matrix_p
+       TYPE(qs_force_type), DIMENSION(:), POINTER         :: force
+@@ -123,6 +124,7 @@ CONTAINS
+          OPTIONAL                                        :: atcore
+       TYPE(ecp_cache), ALLOCATABLE, INTENT(INOUT), &
+          TARGET                                          :: cache(:)
++      TYPE(ecp_rule_cache), ALLOCATABLE, INTENT(INOUT)   :: rules(:)
+ 
+       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'build_core_ppl'
+ 
+@@ -263,6 +265,10 @@ CONTAINS
+             IF (SIZE(cache) /= natom) DEALLOCATE (cache)
+          END IF
+          IF (.NOT. ALLOCATED(cache)) ALLOCATE (cache(natom))
++         IF (ALLOCATED(rules)) THEN
++            IF (SIZE(rules) /= nkind) DEALLOCATE (rules)
++         END IF
++         IF (.NOT. ALLOCATED(rules)) ALLOCATE (rules(nkind))
+       END IF
+ 
+       ! iterator for basis/potential list
+@@ -274,7 +280,7 @@ CONTAINS
+ !$OMP          matrix_h, matrix_p, atomic_kind_set, qs_kind_set, particle_set, &
+ !$OMP          sab_orb, sac_ppl, nthread, ncoset, nkind, cell_to_index, nexp_max, &
+ !$OMP          ldsab, maxnset, maxder, ncomp, do_dR, deltaR, doat, &
+-!$OMP          maxlgto, nder, maxco, dokp, locks, natom, have_upf, plans, centers, tasks, ntasks, cache, batch) &
++!$OMP          maxlgto, nder, maxco, dokp, locks, natom, have_upf, plans, centers, tasks, ntasks, cache, rules, batch) &
+ !$OMP PRIVATE (scratch, TASK, requests, member, length) &
+ !$OMP PRIVATE (ikind, jkind, iatom, jatom, rab, basis_set_a, basis_set_b, &
+ !$OMP          first_sgfa, la_max, la_min, npgfa, nsgfa, sphi_a, &
+@@ -624,7 +630,7 @@ CONTAINS
+ !$OMP SINGLE
+          BLOCK
+             INTEGER :: workers, c, kind, is
+-            REAL(dp) :: zmax, kind_work(nkind)
++            REAL(dp) :: zmax, kind_work(nkind), kind_width(nkind)
+             INTEGER, ALLOCATABLE :: order(:)
+             REAL(dp), ALLOCATABLE :: cost(:)
+             workers = 1
+@@ -634,10 +640,12 @@ CONTAINS
+             tasks(:ntasks) = PACK([(c, c=1, natom)], centers%npair > 0)
+             ! Start the expensive centres first to reduce the tail of the dynamic loop.
+             kind_work = 0.0_dp
++            kind_width = 0.0_dp
+             DO c = 1, ntasks
+                kind = centers(tasks(c))%kind
+                cost(c) = -ecp_cost(centers(tasks(c)), plans(kind))
+                kind_work(kind) = kind_work(kind) - cost(c)
++               kind_width(kind) = kind_width(kind) + SQRT(-cost(c)/plans(kind)%angular%nproj)
+             END DO
+             zmax = 0.0_dp
+             DO kind = 1, nkind
+@@ -647,10 +655,14 @@ CONTAINS
+                   zmax = MAX(zmax, MAXVAL(basis_set_a%zet(:basis_set_a%npgf(is), is)))
+                END DO
+             END DO
++#if defined(__OFFLOAD_CUDA)
++            IF (.NOT. ecp_prefer_device(centers, plans, workers)) plans%use_device = .FALSE.
++#endif
+             DO kind = 1, nkind
+                IF (kind_work(kind) == 0.0_dp) CYCLE
+                CALL get_qs_kind(qs_kind_set(kind), sgp_potential=sgp_potential)
+-               CALL ecp_compress(plans(kind), sgp_potential, zmax, kind_work(kind)/workers)
++               CALL ecp_compress(plans(kind), sgp_potential, zmax, kind_work(kind)/workers, &
++                                 columns=kind_width(kind)/workers, cache=rules(kind))
+             END DO
+             IF (ntasks > 1) THEN
+                CALL sort(cost, ntasks, order)
+@@ -658,7 +670,6 @@ CONTAINS
+             END IF
+             batch = 1
+ #if defined(__OFFLOAD_CUDA)
+-            IF (.NOT. ecp_prefer_device(centers, plans, workers)) plans%use_device = .FALSE.
+             ! Pair similar-sized tasks when there are enough to fill the team.
+             IF (ANY(plans%use_device) .AND. ntasks >= 2*workers) batch = 2
+ #endif
+@@ -724,6 +735,7 @@ CONTAINS
+ 
+       IF (ALLOCATED(centers)) DEALLOCATE (centers)
+       IF (calculate_forces .AND. ALLOCATED(cache)) DEALLOCATE (cache)
++      IF (calculate_forces .AND. ALLOCATED(rules)) DEALLOCATE (rules)
+       DEALLOCATE (basis_set_list)
+ 
+       ! The scalar outer-core correction uses the total density before UKS restoration.
+diff --git a/src/pseudopotentials/semilocal_ecp.F b/src/pseudopotentials/semilocal_ecp.F
+index 8068ec37be..7627a25ee7 100644
+--- a/src/pseudopotentials/semilocal_ecp.F
++++ b/src/pseudopotentials/semilocal_ecp.F
+@@ -41,9 +41,28 @@ MODULE semilocal_ecp
+       TYPE(upf_projector_type) :: angular
+       REAL(dp), ALLOCATABLE :: x(:), w(:)
+       REAL(dp), ALLOCATABLE :: nodes(:), metric(:, :)
++#if defined(__OFFLOAD_CUDA)
++      REAL(dp), ALLOCATABLE :: packed(:)
++      INTEGER :: compact = 0, staging_rank = 0
++#endif
+       REAL(dp) :: radius = 0.0_dp, max_width = 0.0_dp, cutoff = 0.0_dp
+       LOGICAL :: ready = .FALSE., use_device = .FALSE.
+    END TYPE ecp_plan
++
++   ! One entry per potential kind, owned by the QS environment. Compare
++   ! the actual sampled operator, not a basis or potential pointer.
++   TYPE, PUBLIC :: ecp_rule_cache
++      PRIVATE
++      INTEGER :: degree = 0
++#if defined(__OFFLOAD_CUDA)
++      INTEGER :: staging_rank = 0
++#endif
++      LOGICAL :: device = .FALSE.
++      REAL(dp) :: zmax = 0.0_dp, eps = 0.0_dp, cutoff = 0.0_dp, work = 0.0_dp, width = 0.0_dp
++      REAL(dp), ALLOCATABLE :: grid(:), weights(:, :), nodes(:), metric(:, :)
++      TYPE(radial_channel), ALLOCATABLE :: channels(:)
++   END TYPE ecp_rule_cache
++
+    ! Only the displacement and angular degrees enter these two projections.
+    TYPE image_projection
+       REAL(dp) :: r(3) = 0.0_dp
+@@ -118,6 +137,7 @@ MODULE semilocal_ecp
+    TYPE, BIND(C) :: ecp_device_job
+       INTEGER(c_int) :: nr, nh, order, k, np, nangle, nterm, forces
+       TYPE(c_ptr) :: nodes, weights, exps, angles, columns, terms, coeff, density, v, gradient
++      INTEGER(c_int) :: compact, nweights
+    END TYPE ecp_device_job
+    INTERFACE
+       INTEGER(c_int) FUNCTION device(count, jobs) BIND(C, name="cp2k_ecp_batch")
+@@ -857,9 +877,9 @@ CONTAINS
+       REAL(dp), INTENT(IN)                               :: basis(:, :), weight(:), budget
+       TYPE(radial_channel), INTENT(OUT)                  :: channel
+ 
+-      INTEGER                                            :: i, info, k, m, n
++      INTEGER                                            :: i, info, j, k, m, n
+       INTEGER, ALLOCATABLE                               :: pivot(:)
+-      REAL(dp)                                           :: norm, query(1), residual
++      REAL(dp)                                           :: err, norm, query(1), residual
+       REAL(dp), ALLOCATABLE                              :: diff(:, :), dual(:, :), interp(:, :), &
+                                                             qr(:, :), SCALE(:), tau(:), work(:)
+ 
+@@ -886,6 +906,28 @@ CONTAINS
+          IF (ABS(qr(k + 1, k + 1)) <= EPSILON(1.0_dp)*ABS(qr(1, 1))) EXIT
+          k = k + 1
+       END DO
++      ! In exact arithmetic the discarded part of column i is Q(:,k+1:)*R(k+1:,i).
++      ! Its 1-norm is bounded by sqrt(m) times the norm of the triangular tail.
++      ! Accumulate these tails as the rank falls. This only proposes a rank:
++      ! the final interpolation below is checked against the original columns.
++      BLOCK
++         REAL(dp) :: norm1(n), tail2(n)
++
++         DO i = 1, n
++            norm1(i) = SUM(ABS(basis(:, pivot(i))))*SCALE(pivot(i))
++            tail2(i) = SUM(qr(k + 1:MIN(m, i), i)**2)
++         END DO
++         DO j = k, 2, -1
++            residual = 0.0_dp
++            DO i = j, n
++               tail2(i) = tail2(i) + qr(j, i)**2
++               err = SQRT(m*tail2(i))
++               residual = residual + err*(2.0_dp*norm1(i) + err)
++            END DO
++            IF (.NOT. (residual <= budget)) EXIT
++            k = j - 1
++         END DO
++      END BLOCK
+       IF (k == n) RETURN
+       ALLOCATE (interp(k, n), dual(k, n), diff(m, n))
+       interp = 0.0_dp
+@@ -921,23 +963,32 @@ CONTAINS
+ !> \param zmax Largest active orbital exponent.
+ !> \param work Estimated dense product entries per radial point.
+ !> \param tolerance Absolute moment residual relative to the channel's total variation.
++!> \param columns Sum of the centre widths per worker for the dense metric cost.
++!> \param cache Last checked rule for this potential kind.
+ ! **************************************************************************************************
+-   SUBROUTINE ecp_compress(plan, pot, zmax, work, tolerance)
++   SUBROUTINE ecp_compress(plan, pot, zmax, work, tolerance, columns, cache)
+       TYPE(ecp_plan), INTENT(INOUT)                      :: plan
+       TYPE(sgp_potential_type), INTENT(IN)               :: pot
+       REAL(dp), INTENT(IN)                               :: zmax, work
+-      REAL(dp), INTENT(IN), OPTIONAL                     :: tolerance
++      REAL(dp), INTENT(IN), OPTIONAL                     :: tolerance, columns
++      TYPE(ecp_rule_cache), INTENT(INOUT), OPTIONAL      :: cache
+ 
+       INTEGER                                            :: degree, i, info, j, l, lwork, m, n, nl, &
+                                                             nq, rank
+       INTEGER, ALLOCATABLE                               :: index_(:), pivot(:)
+       REAL(dp)                                           :: a, beta, bound, eps, extent, h, limit, &
+-                                                            lo, query(1), ratio, residual, tail
++                                                            lo, query(1), ratio, residual, tail, &
++                                                            width
+       REAL(dp), ALLOCATABLE                              :: buffer(:), coeff(:, :), mass(:), &
+                                                             metric(:, :), moments(:, :), qr(:, :), &
+                                                             r(:), SCALE(:), tau(:), w(:), x(:)
+ 
+       IF (ALLOCATED(plan%channels)) DEALLOCATE (plan%channels)
++#if defined(__OFFLOAD_CUDA)
++      IF (ALLOCATED(plan%packed)) DEALLOCATE (plan%packed)
++      plan%compact = 0
++      plan%staging_rank = 0
++#endif
+       IF (ALLOCATED(plan%nodes)) DEALLOCATE (plan%nodes, plan%metric)
+       IF (.NOT. plan%ready .OR. zmax <= 0.0_dp) RETURN
+       eps = 1.0e-12_dp
+@@ -965,6 +1016,29 @@ CONTAINS
+          w(i:i + nq - 1) = 0.5_dp*h*plan%w
+       END DO
+       CALL radial_weights(pot, r, w, metric)
++      ! Everything after this point depends on the untrimmed quadrature,
++      ! its Gaussian envelope, error tolerance and execution cost model.
++      width = 0.0_dp
++      IF (PRESENT(columns)) width = columns
++      IF (PRESENT(cache)) THEN
++         IF (ALLOCATED(cache%nodes)) THEN
++            IF (cache%degree == degree .AND. cache%cutoff == plan%cutoff .AND. cache%eps == eps .AND. &
++                cache%zmax == zmax .AND. cache%work == work .AND. cache%width == width .AND. &
++                (cache%device .EQV. plan%use_device) .AND. ALL(SHAPE(cache%weights) == SHAPE(metric))) THEN
++               IF (ALL(cache%grid == r) .AND. ALL(cache%weights == metric)) THEN
++                  ALLOCATE (plan%nodes, SOURCE=cache%nodes)
++                  ALLOCATE (plan%metric, SOURCE=cache%metric)
++                  IF (ALLOCATED(cache%channels)) ALLOCATE (plan%channels, SOURCE=cache%channels)
++#if defined(__OFFLOAD_CUDA)
++                  plan%staging_rank = cache%staging_rank
++                  IF (plan%use_device .AND. ALLOCATED(plan%channels)) CALL pack_channels(plan)
++#endif
++                  RETURN
++               END IF
++            END IF
++            cache = ecp_rule_cache()
++         END IF
++      END IF
+       mass(:) = SUM(ABS(metric), DIM=1)
+       WHERE (mass == 0.0_dp) mass = 1.0_dp
+       scale = 0.0_dp
+@@ -1021,30 +1095,67 @@ CONTAINS
+          rank = rank + 1
+       END DO
+       IF (rank >= n .OR. ANY(SCALE(pivot(:rank)) == 0.0_dp)) RETURN
+-      ! R11^{-1} R12 interpolates weighted columns. Contract R12 with
+-      ! the signed channel weights first, then solve the small system.
+-      ALLOCATE (coeff(rank, nl), index_(rank))
+-      DO l = 1, nl
+-         WHERE (scale > 0.0_dp)
+-            w = metric(:, l)/scale
+-         ELSE WHERE
+-            w = 0.0_dp
+-         END WHERE
+-         coeff(:, l) = MATMUL(qr(:rank, rank + 1:), w(pivot(rank + 1:)))
+-      END DO
+-      CALL dtrsm('L', 'U', 'N', 'N', rank, nl, 1.0_dp, qr, m, coeff, rank)
+-      DO i = 1, rank
+-         j = pivot(i)
+-         coeff(i, :) = metric(j, :) + SCALE(j)*coeff(i, :)
+-      END DO
+-      residual = 0.0_dp
+-      DO l = 1, nl
+-         w(:) = metric(:, l)
+-         w(pivot(:rank)) = w(pivot(:rank)) - coeff(:, l)
+-         residual = MAX(residual, (SUM(ABS(MATMUL(moments, w(:n)))) + bound*SUM(ABS(w(:n))))/mass(l))
+-      END DO
+-      residual = residual + tail
+-      IF (.NOT. (residual <= eps)) RETURN
++      ! After interpolation the common moment residual is Q2*R22*b for
++      ! signed, scaled weights b. Screen prefixes using its 2-norm before
++      ! solving for the weights. Keep the original rank as a safe retry:
++      ! the final test also includes roundoff and the omitted series.
++      BLOCK
++         INTEGER :: initial, trial
++         REAL(dp) :: tail_sq
++
++         initial = rank
++         rank = 1
++         DO l = 1, nl
++            WHERE (SCALE(:n) > 0.0_dp)
++               w(:n) = metric(:n, l)/SCALE(:n)
++            ELSE WHERE
++               w(:n) = 0.0_dp
++            END WHERE
++            w(:n) = w(pivot)
++            tail_sq = 0.0_dp
++            DO i = MIN(m, n), rank + 1, -1
++               tail_sq = tail_sq + DOT_PRODUCT(qr(i, i:n), w(i:n))**2
++               IF (SQRT(m*tail_sq) > (eps - tail)*mass(l)) THEN
++                  rank = MIN(i, initial)
++                  EXIT
++               END IF
++            END DO
++            IF (rank == initial) EXIT
++         END DO
++         DO trial = 1, 2
++            ! R11^{-1} R12 interpolates weighted columns. Contract R12 with
++            ! the signed channel weights first, then solve the small system.
++            ALLOCATE (coeff(rank, nl))
++            DO l = 1, nl
++               WHERE (scale > 0.0_dp)
++                  w = metric(:, l)/scale
++               ELSE WHERE
++                  w = 0.0_dp
++               END WHERE
++               coeff(:, l) = MATMUL(qr(:rank, rank + 1:), w(pivot(rank + 1:)))
++            END DO
++            CALL dtrsm('L', 'U', 'N', 'N', rank, nl, 1.0_dp, qr, m, coeff, rank)
++            DO i = 1, rank
++               j = pivot(i)
++               coeff(i, :) = metric(j, :) + SCALE(j)*coeff(i, :)
++            END DO
++            residual = 0.0_dp
++            DO l = 1, nl
++               w(:) = metric(:, l)
++               w(pivot(:rank)) = w(pivot(:rank)) - coeff(:, l)
++               residual = MAX(residual, (SUM(ABS(MATMUL(moments, w(:n)))) + bound*SUM(ABS(w(:n))))/mass(l))
++            END DO
++            residual = residual + tail
++            IF (residual <= eps) EXIT
++            IF (rank == initial) RETURN
++            DEALLOCATE (coeff)
++            rank = initial
++         END DO
++#if defined(__OFFLOAD_CUDA)
++         plan%staging_rank = initial
++#endif
++      END BLOCK
++      ALLOCATE (index_(rank))
+       ! Restore increasing radii for primitive screening in the CPU panels.
+       index_(:) = pivot(:rank)
+       ALLOCATE (plan%nodes(rank), plan%metric(rank, nl))
+@@ -1056,21 +1167,96 @@ CONTAINS
+          index_(j) = HUGE(j)
+       END DO
+ 
+-      ! On CPUs, reduce the projection rows as well as the product grid.
+       ! For angular momentum l, only powers l,l+2,... occur. Their envelope
+       ! is the square root of the corresponding Gaussian product moment.
+-      ! CUDA retains the regular, diagonal metric for batched products.
+-      IF (plan%use_device .OR. REAL(m, dp)*rank*nl > work) RETURN
+-      ALLOCATE (plan%channels(0:nl - 1))
++      CALL select_channels(plan, moments, pivot(:rank), (eps - residual)*mass, work, width)
++#if defined(__OFFLOAD_CUDA)
++      IF (plan%use_device .AND. ALLOCATED(plan%channels)) CALL pack_channels(plan)
++#endif
++      IF (PRESENT(cache)) THEN
++         cache%degree = degree
++         cache%cutoff = plan%cutoff
++         cache%eps = eps
++         cache%zmax = zmax
++         cache%work = work
++         cache%width = width
++         cache%device = plan%use_device
++#if defined(__OFFLOAD_CUDA)
++         cache%staging_rank = plan%staging_rank
++#endif
++         CALL MOVE_ALLOC(r, cache%grid)
++         CALL MOVE_ALLOC(metric, cache%weights)
++         ALLOCATE (cache%nodes, SOURCE=plan%nodes)
++         ALLOCATE (cache%metric, SOURCE=plan%metric)
++         IF (ALLOCATED(plan%channels)) ALLOCATE (cache%channels, SOURCE=plan%channels)
++      END IF
++   END SUBROUTINE ecp_compress
++
++! **************************************************************************************************
++!> \brief Trade reduced projection rows against setup and dense channel products.
++!> \param plan Checked common rule; keep it intact if any channel is unsuitable.
++!> \param moments Gaussian product envelopes on the original quadrature.
++!> \param pivot Original indices of the common nodes in increasing radial order.
++!> \param budget Absolute remaining error per angular channel.
++!> \param work Sum of squared centre widths times the harmonic count per worker.
++!> \param columns Sum of centre widths per worker.
++! **************************************************************************************************
++   SUBROUTINE select_channels(plan, moments, pivot, budget, work, columns)
++      TYPE(ecp_plan), INTENT(INOUT)                      :: plan
++      REAL(dp), INTENT(IN)                               :: moments(:, :)
++      INTEGER, INTENT(IN)                                :: pivot(:)
++      REAL(dp), INTENT(IN)                               :: budget(:), work, columns
++
++      INTEGER                                            :: i, k, kept, l, m, nl, rank, &
++                                                            renumber(SIZE(pivot))
++      LOGICAL                                            :: used(SIZE(pivot))
++      REAL(dp)                                           :: charge, dense, rows, setup
++      TYPE(radial_channel), ALLOCATABLE                  :: channels(:)
++
++      rank = SIZE(pivot)
++      nl = SIZE(budget)
++      m = SIZE(moments, 1)
++      ! A dense metric costs O(rank**2 * columns), while each saved
++      ! row removes O(sum(width**2)) work. Charge small strided GPU
++      ! products more conservatively than a single large GEMM. On
++      ! GPUs, require a margin for the extra launches and workspace.
++      charge = MERGE(8.0_dp, 1.0_dp, plan%use_device)
++      setup = REAL(m, dp)*nl*rank
++      IF (setup + charge*columns*rank*nl**2 >= work) RETURN
++      IF (plan%use_device .AND. nl*(1.0_dp + REAL(rank, dp)*(rank + nl)) > HUGE(rank)) RETURN
++      ALLOCATE (channels(0:nl - 1))
++      used = .FALSE.
++      rows = 0.0_dp
++      dense = 0.0_dp
+       DO l = 0, nl - 1
+-         CALL channel_qr(SQRT(moments(l + 1:m:2, pivot(:rank))), plan%metric(:, l + 1), &
+-                         (eps - residual)*mass(l + 1), plan%channels(l))
+-         IF (.NOT. ALLOCATED(plan%channels(l)%pick)) THEN
+-            DEALLOCATE (plan%channels)
+-            RETURN
+-         END IF
++         CALL channel_qr(SQRT(moments(l + 1:m:2, pivot)), plan%metric(:, l + 1), budget(l + 1), channels(l))
++         IF (.NOT. ALLOCATED(channels(l)%pick)) RETURN
++         k = SIZE(channels(l)%pick)
++         used(channels(l)%pick) = .TRUE.
++         rows = rows + REAL(k, dp)*(2*l + 1)
++         dense = dense + REAL(k, dp)**2*(2*l + 1)
+       END DO
+-   END SUBROUTINE ecp_compress
++      IF (rows == 0.0_dp) RETURN
++      ! Compare per common radius so a large work estimate cannot overflow.
++      IF (work*(1.0_dp - rows/(REAL(rank, dp)*nl**2)) <= setup + charge*columns*dense/rank) RETURN
++
++      ! Only evaluate the union of the selected radii. The signed
++      ! channel metrics already include their interpolation weights.
++      kept = 0
++      DO i = 1, rank
++         IF (.NOT. used(i)) CYCLE
++         kept = kept + 1
++         renumber(i) = kept
++         plan%nodes(kept) = plan%nodes(i)
++         plan%metric(kept, :) = plan%metric(i, :)
++      END DO
++      DO l = 0, nl - 1
++         channels(l)%pick(:) = renumber(channels(l)%pick)
++      END DO
++      plan%nodes = plan%nodes(:kept)
++      plan%metric = plan%metric(:kept, :)
++      CALL MOVE_ALLOC(channels, plan%channels)
++   END SUBROUTINE select_channels
+ 
+ ! **************************************************************************************************
+ !> \brief Contract all active neighbours with a single reduction index (r,l,m).
+@@ -1275,7 +1461,7 @@ CONTAINS
+             CALL prepare_center(item%center, item%plan, item%pot, forces .OR. response, buf%nodes, buf%quadrature, item%cache)
+ #if defined(__OFFLOAD_CUDA)
+             IF (item%plan%use_device .AND. .NOT. response) THEN
+-               queued(j) = pack_device(item%center, item%pot%sl_lmax, forces, buf, jobs(ndevice + 1))
++               queued(j) = pack_device(item%center, item%pot%sl_lmax, forces, buf, jobs(ndevice + 1), item%plan)
+                IF (queued(j)) ndevice = ndevice + 1
+             END IF
+ #endif
+@@ -1461,6 +1647,38 @@ CONTAINS
+       ecp_rel_device = rel_device(job, angular%lmax, a%nsgf, SIZE(scale, 1), metric, scale, op, block) == 1
+    END FUNCTION ecp_rel_device
+ 
++! **************************************************************************************************
++!> \brief Pack the row map and the signed metrics just once for all centres of a kind.
++!> \param plan Compressed radial rule for a CUDA batch.
++! **************************************************************************************************
++   SUBROUTINE pack_channels(plan)
++      TYPE(ecp_plan), INTENT(INOUT)                      :: plan
++
++      INTEGER                                            :: h, k, l, off, row
++
++      ASSOCIATE (channels => plan%channels)
++         off = SIZE(channels)
++         DO l = 0, UBOUND(channels, 1)
++            k = SIZE(channels(l)%pick)
++            plan%compact = plan%compact + (2*l + 1)*k
++            off = off + k*k
++         END DO
++         ALLOCATE (plan%packed(off + plan%compact))
++         row = SIZE(channels)
++         off = row + plan%compact
++         DO l = 0, UBOUND(channels, 1)
++            k = SIZE(channels(l)%pick)
++            plan%packed(l + 1) = REAL(k, dp)
++            DO h = l*l, (l + 1)**2 - 1
++               plan%packed(row + 1:row + k) = REAL(h*SIZE(plan%nodes) + channels(l)%pick - 1, dp)
++               row = row + k
++            END DO
++            plan%packed(off + 1:off + k*k) = RESHAPE(channels(l)%metric, [k*k])
++            off = off + k*k
++         END DO
++      END ASSOCIATE
++   END SUBROUTINE pack_channels
++
+ ! **************************************************************************************************
+ !> \brief Pack active primitives and contracted polynomials into one device request.
+ !> \param center Rank-local orbital images and pairs.
+@@ -1468,14 +1686,16 @@ CONTAINS
+ !> \param forces Include first derivatives of the projectors.
+ !> \param buf Owning input and output buffers.
+ !> \param job Non-owning device-call descriptor.
++!> \param plan Radial rule for a semilocal batch, absent for relativistic projections.
+ !> \return Whether this centre fits the device interface.
+ ! **************************************************************************************************
+-   LOGICAL FUNCTION pack_device(center, lmax, forces, buf, job)
++   LOGICAL FUNCTION pack_device(center, lmax, forces, buf, job, plan)
+       TYPE(ecp_center), INTENT(INOUT)                    :: center
+       INTEGER, INTENT(IN)                                :: lmax
+       LOGICAL, INTENT(IN)                                :: forces
+       TYPE(ecp_packet), INTENT(INOUT), TARGET            :: buf
+       TYPE(ecp_device_job), INTENT(OUT)                  :: job
++      TYPE(ecp_plan), INTENT(IN), OPTIONAL, TARGET       :: plan
+ 
+       INTEGER                                            :: axis, column, degree, extra, first, g, &
+                                                             i, ip, iset, j, k, nangle, nc, nh, np, &
+@@ -1512,15 +1732,18 @@ CONTAINS
+       END DO
+       IF (k == 0) RETURN
+       ! Both the projection and the centre block use 32-bit BLAS dimensions.
+-      ! Avoid quadratic host staging larger than the projection itself.
+-      ! Fall back to the tiled CPU path for very wide or oversized centres.
++      ! Limit quadratic host staging by the original common projection.
++      ! A smaller QR rule must not push an otherwise eligible centre
++      ! back to the CPU. Check the square separately from the panel.
+       IF (nr > ((HUGE(k)/4)/k)/nh) RETURN
+-      IF (ALLOCATED(buf%quadrature) .AND. k > nr*nh) RETURN
++      IF (ALLOCATED(buf%quadrature)) THEN
++         CPASSERT(PRESENT(plan))
++         IF (k > (HUGE(k)/4)/k .OR. (k - 1)/nh >= MAX(nr, plan%staging_rank)) RETURN
++      END IF
+       IF (nt > HUGE(k)/4 .OR. np > (HUGE(k)/nr)/(order + 1)) RETURN
+       ALLOCATE (buf%angles(nangle), buf%columns(0:k), buf%terms(4, nt), buf%coeff(0:3, nt), buf%exps(2, np))
+       IF (ALLOCATED(buf%quadrature)) THEN
+-         ALLOCATE (buf%v(k, k), buf%d(k, k*extra), buf%gradient(3, k*extra), buf%weights(nr*nh))
+-         CALL expand_metric(buf%quadrature, buf%weights)
++         ALLOCATE (buf%v(k, k), buf%d(k, k*extra), buf%gradient(3, k*extra))
+          unused = 0.0_dp
+          IF (forces) CALL scatter(center, 1, empty, buf%d, unused)
+       END IF
+@@ -1587,9 +1810,18 @@ CONTAINS
+       IF (term == 0) RETURN
+       job = ecp_device_job(nr, nh, order, k, np, nangle, term, extra, C_LOC(buf%nodes), c_null_ptr, &
+                            C_LOC(buf%exps), C_LOC(buf%angles), C_LOC(buf%columns), C_LOC(buf%terms), &
+-                           C_LOC(buf%coeff), c_null_ptr, c_null_ptr, c_null_ptr)
++                           C_LOC(buf%coeff), c_null_ptr, c_null_ptr, c_null_ptr, 0, 0)
+       IF (ALLOCATED(buf%quadrature)) THEN
+-         job%weights = C_LOC(buf%weights)
++         IF (ALLOCATED(plan%packed)) THEN
++            job%weights = C_LOC(plan%packed)
++            job%compact = plan%compact
++            job%nweights = SIZE(plan%packed)
++         ELSE
++            ALLOCATE (buf%weights(nr*nh))
++            CALL expand_metric(buf%quadrature, buf%weights)
++            job%weights = C_LOC(buf%weights)
++            job%nweights = nr*nh
++         END IF
+          job%v = C_LOC(buf%v)
+       END IF
+       IF (ALLOCATED(buf%d) .AND. forces) THEN
+diff --git a/src/pseudopotentials/semilocal_ecp_gpu.cu b/src/pseudopotentials/semilocal_ecp_gpu.cu
+index b88301e45d..fc784b46eb 100644
+--- a/src/pseudopotentials/semilocal_ecp_gpu.cu
++++ b/src/pseudopotentials/semilocal_ecp_gpu.cu
+@@ -115,12 +115,13 @@ struct Job {
+   const int *columns, *terms;
+   const double *coeff, *density;
+   double *v, *gradient;
+-  size_t rows() const { return size_t(nr) * nh; }
++  int compact, nweights;
++  size_t rows() const { return compact ? size_t(compact) : size_t(nr) * nh; }
+   size_t square() const { return size_t(k) * k; }
+   size_t radial_size() const { return size_t(np) * nr * (order + 1); }
+   size_t input() const {
+-    return nr + (weights ? rows() : 0) + 2 * size_t(np) + nangle +
+-           4 * size_t(nterm) + (size_t(k) + 1 + 4 * size_t(nterm) + 1) / 2;
++    return size_t(nr) + nweights + 2 * size_t(np) + nangle + 4 * size_t(nterm) +
++           (size_t(k) + 1 + 4 * size_t(nterm) + 1) / 2;
+   }
+ };
+ 
+@@ -203,14 +204,16 @@ template <bool forces, bool single_l>
+ __global__ void project(int nr, int nh, int order, int k, const double *nodes,
+                         const double *weights, const double *ang,
+                         const double *rad, const int *columns, const int *terms,
+-                        const double *coeff, double *p, double *wp, int l) {
+-  const int n = nr * (single_l ? 2 * l + 1 : nh);
++                        const double *coeff, double *p, double *wp, int l,
++                        int compact) {
++  const int n = single_l ? nr * (2 * l + 1) : (compact ? compact : nr * nh);
+   const int blocks = (n + threads - 1) / threads;
+   const int j = blockIdx.x / blocks,
+             row = (blockIdx.x % blocks) * threads + threadIdx.x;
+   if (row >= n)
+     return;
+-  const int q = row % nr, h = row / nr + (single_l ? l * l : 0);
++  const int source = compact ? int(weights[row]) : row;
++  const int q = source % nr, h = source / nr + (single_l ? l * l : 0);
+   const int ell = single_l ? l : int(sqrtf(float(h)));
+   double v = 0., dx = 0., dy = 0., dz = 0.;
+   for (int i = columns[j]; i < columns[j + 1]; i++) {
+@@ -234,7 +237,7 @@ __global__ void project(int nr, int nh, int order, int k, const double *nodes,
+     }
+   }
+   p[row + j * n] = v;
+-  if (!single_l)
++  if (!single_l && !compact)
+     wp[row + j * n] = v * weights[row];
+   if (forces) {
+     p[row + (j + k) * n] = dx;
+@@ -271,7 +274,7 @@ void pack(double *dst, const Job &job) {
+   };
+   append(job.nodes, job.nr);
+   if (job.weights)
+-    append(job.weights, job.rows());
++    append(job.weights, job.nweights);
+   append(job.exps, 2 * job.np);
+   append(job.angles, job.nangle);
+   append(job.coeff, 4 * job.nterm);
+@@ -283,7 +286,10 @@ void pack(double *dst, const Job &job) {
+ template <bool single_l = false>
+ void launch(Workspace &work, const Job &job, const double *nodes, double *f,
+             double *p, double *wp, int l = 0) {
+-  const auto w = nodes + job.nr, z = w + (single_l ? 0 : job.rows()),
++  // Packed channels: one rank per l, then the projection row map, then the
++  // metrics.
++  const int nl = job.compact ? int(std::sqrt(job.nh)) : 0;
++  const auto w = nodes + job.nr, z = w + (single_l ? 0 : job.nweights),
+              ang = z + 2 * job.np, c = ang + job.nangle;
+   const auto col = reinterpret_cast<const int *>(c + 4 * job.nterm);
+   const auto terms = col + job.k + 1;
+@@ -294,13 +300,30 @@ void launch(Workspace &work, const Job &job, const double *nodes, double *f,
+   int grid = job.k * ((rows + threads - 1) / threads);
+   if (job.forces)
+     project<true, single_l><<<grid, threads, 0, work.stream>>>(
+-        job.nr, job.nh, job.order, job.k, nodes, w, ang, f, col, terms, c, p,
+-        wp, l);
++        job.nr, job.nh, job.order, job.k, nodes, w + nl, ang, f, col, terms, c,
++        p, wp, l, job.compact);
+   else
+     project<false, single_l><<<grid, threads, 0, work.stream>>>(
+-        job.nr, job.nh, job.order, job.k, nodes, w, ang, f, col, terms, c, p,
+-        wp, l);
++        job.nr, job.nh, job.order, job.k, nodes, w + nl, ang, f, col, terms, c,
++        p, wp, l, job.compact);
+   check(cudaGetLastError());
++  if (!single_l && job.compact) {
++    // All magnetic components in one channel use the same signed metric.
++    const double one = 1., zero = 0.;
++    const double *metric = w + nl + job.compact;
++    int offset = 0;
++    for (int ell = 0; ell < nl; ++ell) {
++      const int rank = int(job.weights[ell]);
++      if (rank == 0)
++        continue;
++      check(cublasDgemmStridedBatched(
++          work.handle, CUBLAS_OP_N, CUBLAS_OP_N, rank, job.k, rank, &one,
++          metric, rank, 0, p + offset, job.compact, rank, &zero, wp + offset,
++          job.compact, rank, 2 * ell + 1));
++      offset += (2 * ell + 1) * rank;
++      metric += rank * rank;
++    }
++  }
+ }
+ 
+ void products(Workspace &work, int n, int k, int count, int forces, double *p,
+diff --git a/src/pseudopotentials/semilocal_ecp_unittest.F b/src/pseudopotentials/semilocal_ecp_unittest.F
+index 85aca3ce7b..84c38a0a55 100644
+--- a/src/pseudopotentials/semilocal_ecp_unittest.F
++++ b/src/pseudopotentials/semilocal_ecp_unittest.F
+@@ -21,7 +21,8 @@ PROGRAM semilocal_ecp_unittest
+                                               ecp_relativistic_block
+    USE semilocal_ecp,                   ONLY: &
+         ecp_batch, ecp_cache, ecp_center, ecp_collect, ecp_compress, ecp_evaluate, ecp_init, &
+-        ecp_plan, ecp_prefer_device, ecp_release, ecp_request, ecp_store_projection, ecp_work
++        ecp_plan, ecp_prefer_device, ecp_release, ecp_request, ecp_rule_cache, &
++        ecp_store_projection, ecp_work
+ 
+    IMPLICIT NONE
+    INTEGER, PARAMETER :: degree = 5, np = 2
+@@ -280,6 +281,7 @@ CONTAINS
+       REAL(dp) :: block0(2, 2), delta(2, 2), direction(3, 2), displaced(3, 2), e(-1:1), e0, &
+          expected, grad(3, 2), gradient0(3, 2), r(3, 2), residual
+       REAL(dp), POINTER                                  :: hx(:, :), hy(:, :), hz(:, :)
++      TYPE(ecp_rule_cache)                               :: rule
+ 
+       pot%sl_lmax = 1
+       pot%apot(1, 1) = -0.75_dp
+@@ -310,9 +312,19 @@ CONTAINS
+       DO side = 1, 2
+          gradient0(:, side) = center%sites(side)%gradient
+       END DO
+-      CALL ecp_compress(plan, pot, MAXVAL(basis%zet), HUGE(1.0_dp))
++      ! Narrow blocks favour diagonal weights. Changing the work profile
++      ! must allow the same potential to switch to dense channel products.
++      CALL ecp_compress(plan, pot, MAXVAL(basis%zet), 1.e8_dp, columns=1.e6_dp, cache=rule)
++      IF (.NOT. ALLOCATED(plan%nodes) .OR. ALLOCATED(plan%channels)) ERROR STOP "Expected diagonal ECP rule"
++      CALL check_batch(r)
++      IF (MAXVAL(ABS(h - block0)) > 1.e-11_dp) ERROR STOP "Diagonal ECP block mismatch"
++      CALL ecp_compress(plan, pot, MAXVAL(basis%zet), 1.e8_dp, columns=1.e3_dp, cache=rule)
++      IF (.NOT. ALLOCATED(plan%channels)) ERROR STOP "Expected dense ECP channels"
++      ! A new force plan can reuse the rule prepared for the matrix.
++      CALL ecp_init(plan, pot, 2)
++      CALL ecp_compress(plan, pot, MAXVAL(basis%zet), 1.e8_dp, columns=1.e3_dp, cache=rule)
+       IF (.NOT. ALLOCATED(plan%nodes)) ERROR STOP "No compressed ECP grid"
+-      IF (.NOT. plan%use_device .AND. .NOT. ALLOCATED(plan%channels)) ERROR STOP "No channel compression"
++      IF (.NOT. ALLOCATED(plan%channels)) ERROR STOP "No channel compression"
+       IF (ANY(plan%nodes(2:) <= plan%nodes(:SIZE(plan%nodes) - 1))) ERROR STOP "Unsorted radial pivots"
+       CALL check_batch(r)
+       IF (MAXVAL(ABS(h - block0)) > 1.e-11_dp) ERROR STOP "Compressed ECP block mismatch"
+@@ -360,6 +372,12 @@ CONTAINS
+       DEALLOCATE (hx, hy, hz)
+       WRITE (*, '(A,ES12.4)') "Semilocal ECP response error: ", residual
+       IF (residual > 5.0e-9_dp) ERROR STOP "Semilocal ECP force or shear response mismatch"
++      ! Same quadrature and dimensions, but opposite signed potential.
++      pot%apot = -pot%apot
++      CALL ecp_compress(plan, pot, MAXVAL(basis%zet), 1.e8_dp, columns=1.e3_dp, cache=rule)
++      CALL check_batch(r)
++      IF (MAXVAL(ABS(h + block0)) > 1.e-11_dp) ERROR STOP "Stale ECP rule after changing weights"
++      pot%apot = -pot%apot
+       CALL ecp_compress(plan, pot, MAXVAL(basis%zet), 0.0_dp)
+       IF (ALLOCATED(plan%nodes) .OR. ALLOCATED(plan%metric) .OR. ALLOCATED(plan%channels)) THEN
+          ERROR STOP "Stale radial pivots after fallback"
+diff --git a/src/qs_core_matrices.F b/src/qs_core_matrices.F
+index 586d0bdc16..fd067e58f7 100644
+--- a/src/qs_core_matrices.F
++++ b/src/qs_core_matrices.F
+@@ -345,7 +345,7 @@ CONTAINS
+                                    virial, calculate_forces, use_virial, nder, &
+                                    qs_kind_set, atomic_kind_set, particle_set, &
+                                    sab_orb, sac_ppl, nimages, cell_to_index, my_basis_type, &
+-                                   deltaR=deltaR, atcore=atcore, cache=qs_env%ecp_projections)
++                                   deltaR=deltaR, atcore=atcore, cache=qs_env%ecp_projections, rules=qs_env%ecp_rules)
+                IF (debfor) THEN
+                   fodeb(1:3) = force(1)%gth_ppl(1:3, 1) - fodeb(1:3)
+                   CALL para_env%sum(fodeb)
+diff --git a/src/qs_environment_types.F b/src/qs_environment_types.F
+index 213f7d7cb9..b437295c7c 100644
+--- a/src/qs_environment_types.F
++++ b/src/qs_environment_types.F
+@@ -153,7 +153,8 @@ MODULE qs_environment_types
+                                               semi_empirical_si_type
+    USE semi_empirical_types,            ONLY: se_taper_release,&
+                                               se_taper_type
+-   USE semilocal_ecp,                   ONLY: ecp_cache
++   USE semilocal_ecp,                   ONLY: ecp_cache,&
++                                              ecp_rule_cache
+    USE skala_env_types,                 ONLY: skala_env_create,&
+                                               skala_env_finalize,&
+                                               skala_env_release,&
+@@ -338,6 +339,7 @@ MODULE qs_environment_types
+       ! tblite
+       TYPE(tblite_type), POINTER                            :: tb_tblite => Null()
+       TYPE(ecp_cache), ALLOCATABLE :: ecp_projections(:)
++      TYPE(ecp_rule_cache), ALLOCATABLE :: ecp_rules(:)
+       TYPE(cp_gauxc_cache_type), POINTER                    :: gauxc_cache => NULL()
+       TYPE(skala_gpw_state_type), POINTER                   :: skala => NULL()
+    END TYPE qs_environment_type
