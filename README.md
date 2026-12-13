@@ -8,7 +8,7 @@ scripts and numerical results.
 ## Check the results
 
 Run `python3 verify.py` from this directory. The script uses the Python
-standard library. It checks all timed inputs by SHA-256, checks restart
+standard library. It checks the paired timing inputs by SHA-256, checks restart
 consistency within each paired comparison, recomputes median times and
 peak memory, checks the seven placement decisions, and verifies the
 relativistic error bounds, radial compression timings, CPU and H100 results,
@@ -18,6 +18,8 @@ and finite-difference forces and stress.
 | --- | --- |
 | Table 1, contracted libecpint vs center-wise CP2K | [8 to 32 molecules and Rn36](data/cpu/small), [64 molecules](data/cpu/large) |
 | Table 2, same H100 node and same non-ECP settings | [Host vs device](data/h100/placement) |
+| Table 3, B200 arithmetic and Rn100 profiles | [Measurement protocol](#b200-arithmetic-table-3), [calculations](data/b200/records.csv), [kernels](data/b200/kernels.csv) |
+| Centered overlap and off-center derivatives | [Unit-test errors](data/units.csv) |
 | Figure 1, device selection | [Calibration](data/h100/calibration), [test](data/h100/selection) |
 | Primitive libgrpp and libecpint interfaces, 256 atoms | [Potential times](data/comparison.csv) |
 | Cold starts against libgrpp | [Center-wise](data/cold.csv), [contracted](data/contracted.csv) |
@@ -30,8 +32,8 @@ and finite-difference forces and stress.
 Times in seconds. `ppl` is the sum of the matrix and force timers, including
 the local potential and assembly. `wall` covers the entire process.
 `rss` is the process high-water mark and `gpu` is per-process device memory
-sampled every 100 ms, both in MiB. Timing records include input, log and
-restart hashes. Source and reference fields in accuracy records identify
+sampled every 100 ms on H100 and every 10 ms on B200, both in MiB.
+Source and reference fields in accuracy records identify
 runs, not paths to distributed output logs. The wave functions and full
 logs are not distributed.
 
@@ -64,6 +66,25 @@ converged wave function using `SCF_GUESS ATOMIC`. Copy the same restart
 to each fresh run directory. Preserve the project name. Alternate execution
 order and compare three processes per setting. The two main tables use
 two SCF iterations, not a cold start. The ICl trajectory uses seed 1741.
+
+The primitive libgrpp control is the unmodified pinned checkout. Before
+applying the scalar patch, build the primitive libecpint comparator from
+the same static CP2K build in `code/cpu`. From `code/`, compile
+`g++ -O3 -march=native -std=c++17 -Iprefix/include -c primitive/ecpint_bridge.cpp -o primitive/bridge.o`
+and run [the linker](code/primitive/bridge_link.py). The
+[bridge](code/primitive/ecpint_bridge.cpp) replaces only the primitive
+type-2 integral call. Use this binary for the ICl trajectory and the
+primitive 256-atom control, not Table 1.
+
+The scalar patch includes the input parameters of `semilocal_ecp_unittest`.
+Build and run that executable on CPU and GPU to obtain the five overlap
+errors and the maximum displacement/shear residual in [units.csv](data/units.csv).
+Regression input names in [regressions.csv](data/regressions.csv) refer to
+`tests/QS/<suite>/` in the corresponding pinned checkout, with the scalar
+or extended patch applied. Use the names before the colon for multi-check inputs.
+For the H100 rounding test only, apply [the rounding patch](code/rounded-factors.patch)
+after the scalar patch and rebuild. This rounds the two factors, not the
+matrix multiplication. Compare `sbh8` and `rn36` with the same restarts.
 
 ## Relativistic validation
 
@@ -132,6 +153,77 @@ that process (100 ms interval, zero for CPU). In this series the paper
 compares the **median** of three sampled maxima. Errors are absolute values
 relative to the corresponding original run (Ha, Ha/bohr, bar).
 The dense SVD alternative is discussed theoretically and is not timed.
+
+## B200 arithmetic (Table 3)
+
+The [inputs](inputs) are `rn36`, `rncompact`, `rn64`, `rn100` and
+`sbh64`. Use `ECP_BASIS_POT`. The first two cells have the same number
+of Rn atoms at nominal spacings of 5.0 and 3.8 angstrom, respectively.
+The other two Rn cells also have 3.8 angstrom spacing.
+
+The B200 test used the shared radial rule, not the alternative CPU-only
+channel compression. The matching CUDA source is in the
+[UPF patch](code/relativistic-upf.patch) on the revision
+`cp2k_upf` in [versions.json](versions.json). For this experiment use a
+fresh directory with that patched checkout as `source/` and a static
+Release build as `build/`. Configure with Ninja, CUDA, MPI, OpenMP,
+OpenBLAS, ScaLAPACK, FFTW3 and `CP2K_ENABLE_CONSISTENCY_CHECKS=OFF`.
+Use `CP2K_WITH_GPU=B200` and `CMAKE_CUDA_ARCHITECTURES=100`.
+For DBCSR 2.10.0 apply [this CMake patch](code/b200/dbcsr-b200.patch)
+and set `USE_ACCEL=cuda` and `WITH_GPU=B200`. It compiles for SM100
+using the H100 tuning parameters. CUDA 13.5 forward compatibility libraries
+were used for runtime compilation on the recorded driver.
+
+Build `cp2k-bin`, then run the [relink script](code/b200/relink.py)
+from the directory containing `source/` and `build/`. It checks the
+input CUDA translation unit and creates a separate `compare/cp2k.psmp`.
+Only the semilocal products change. The FP64 control uses one call per
+center like the alternatives. `tf32x3` uses the
+[three-product decomposition](code/b200/tf32x3.inc) and `bits56` requests
+fixed 56-bit emulation on the ECP handles. `stock` is one additional
+control per system using the original batched binary, not a fourth
+three-run series.
+
+Prepare one converged FP64 wave function per system in `seeds/CASE/` as
+described above. Set `B` to the absolute path of `code/b200` in this
+repository. Run on a free device numbered 0 with four local physical cores
+(adjust the affinity mask for other machines).
+
+~~~bash
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=4 OMP_STACKSIZE=128M
+export OMP_PLACES=cores OMP_PROC_BIND=close CUDA_VISIBLE_DEVICES=0
+export CP2K_DATA_DIR="$PWD/source/data"
+ulimit -s unlimited
+for c in rncompact rn100 rn36 rn64 sbh64; do
+    taskset -c 16-19 python3 "$B/measure.py" "$c" stock 1
+    modes=(fp64 tf32x3 bits56)
+    for rep in 1 2 3; do
+        for i in 0 1 2; do
+            taskset -c 16-19 python3 "$B/measure.py" "$c" "${modes[(rep+i-1)%3]}" "$rep"
+        done
+    done
+done
+for m in fp64 tf32x3 bits56; do
+    SERIES=atomic taskset -c 16-19 python3 "$B/measure.py" rn100 "$m" cold
+    SERIES=sw taskset -c 16-19 python3 "$B/measure.py" rn100 "$m" profile
+done
+~~~
+
+[Individual runs](data/b200/records.csv) contain all printed Cartesian force
+components and, for Rn64 and Rn100, all nine stresses. Energy, forces and
+stress use hartree, hartree/bohr and bar. Compare every repeat against all
+three FP64 repeats. `ppl` is the sum of the two maximum total times for
+`build_core_ppl` and `build_core_ppl_forces`. The [process monitor](code/b200/measure.py)
+samples memory by process via NVML at 10 ms intervals. The separate atomic
+start is a single control, not a timing series.
+
+The [profile records](data/b200/kernels.csv) sum kernel durations in
+nanoseconds by kernel name (first 110 characters). The
+[query](code/b200/products.sql) associates CUDA launches with the
+`ECP products` ranges on the issuing thread, not with concurrent
+work on other streams. Each Rn100 trace contains 150 such ranges across
+four threads for 100 centers. Software tracing was used. The kernel sums
+include concurrency and are not wall times. No profiled runs enter Table 3.
 
 ## Relativistic BrCl with nonlinear core corrections
 

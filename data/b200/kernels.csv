@@ -1,0 +1,17 @@
+mode,kernel,launches,ns
+fp64,"void cutlass::Kernel2<cutlass_80_tensorop_d884gemm_64x32_16x4_tn_align1>(T1::Params)",200,7964586
+fp64,"void cutlass::Kernel2<cutlass_80_tensorop_d884gemm_32x32_16x5_nn_align1>(T1::Params)",94,4042931
+fp64,"void cutlass::Kernel2<cutlass_80_tensorop_d884gemm_32x64_16x4_nn_align1>(T1::Params)",6,241376
+tf32x3,"void cutlass::Kernel2<cutlass_80_tensorop_s1688gemm_128x64_32x6_tn_align1>(T1::Params)",576,13922907
+tf32x3,"void cutlass::Kernel2<cutlass_80_tensorop_s1688gemm_64x128_32x6_nn_align1>(T1::Params)",300,7337330
+tf32x3,"void cublasLt::splitKreduce_kernel<(int)32, (int)16, int, float, float, float, float, (bool)0, float, float, f",600,2951612
+tf32x3,"<unnamed>::split_tf32(const double *, float *, int)",600,2571548
+tf32x3,"<unnamed>::store_tf32(const float *, double *, int)",300,879741
+tf32x3,"void cutlass::Kernel2<cutlass_80_tensorop_s1688gemm_128x256_32x3_tn_align1>(T1::Params)",24,606399
+bits56,"void prolog_mod_dfma<oz2_int8_dgemm, (int)256, (int)1, (int)8, (int)0, (int)1, (int)2, (int)3, (int)4, (int)5,",600,5014481
+bits56,"nvjet_sm100_biu_256x128_128x6_1x2_2cta_v_a1_bz_smod_TNN",300,3365141
+bits56,"void inverse_scaling_cfp64_kernel_v2<oz2_triangular<oz2_int8_dgemm>, (int)64, (int)1, (int)256, (int)16, (scal",300,2996086
+bits56,"void prolog_quantize_k_major_kernel<(bool)0, (bool)0, (int)256, double, short>(long, long, oz2_batch_ptr<const",500,2705241
+bits56,"void sft_fixed_k_major_l2<double, short, (int)64, (int)4, int>(int, int, oz2_batch_ptr<const T1>, int, T5, T2 ",500,2525463
+bits56,"void sft_fixed_k_minor_l2<double, short, (int)32, (int)16, int>(int, int, oz2_batch_ptr<const T1>, int, T5, T2",100,568128
+bits56,"void prolog_quantize_k_minor_kernel<(bool)0, (bool)0, (int)32, (int)8, double, short>(long, long, oz2_batch_pt",100,366080

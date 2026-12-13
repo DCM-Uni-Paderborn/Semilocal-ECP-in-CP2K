@@ -1,6 +1,21 @@
 {
   "cp2k": "7088fc8961918bea52e5fd022edb0def9d8e52c0",
   "libecpint": "1.1.0",
+  "libecpint_revision": "d7966f196a5276ac0203c8ff0cca547d840ef51d",
+  "b200": {
+    "cp2k_base": "6a5c691abf1619e81ce0c676646b99c50da0c2db",
+    "ecp_gpu_source_sha256": "da39a9094cfd078b39a3e7361d0093daf7eae951ac989cd485947d44ad3fee96",
+    "precision_source_sha256": "419faa1df4ac4612d4a7b333683143d7dcfe6cc9dee6b02cdee1a02fab2572b8",
+    "dbcsr": "2.10.0",
+    "cuda": "13.5.37",
+    "cuda_compat": "620.70.10",
+    "driver": "610.57.04",
+    "cublas": "13.10.0.20",
+    "nsight_systems": "2026.5.2",
+    "gcc": "15.2",
+    "openblas": "0.3.32",
+    "openmpi": "5.0.10"
+  },
   "libgrpp_examples": "6e63e88f75385b811837efbbb143b2dcd83b00e8",
   "scalar_cuda": "12.8",
   "grpp_cuda": "13.2",

@@ -4,6 +4,7 @@ import hashlib
 from decimal import Decimal
 from math import isclose, isfinite
 from pathlib import Path
+import runpy
 from statistics import median
 
 root = Path(__file__).resolve().parent
@@ -59,6 +60,11 @@ for method in ("gaunt", "libecpint"):
     r = trajectory[method]
     require(int(r["steps"]) == 200 and float(r["max_diff_total"]) == 0, "ICl trajectory")
     require(round(float(r["range_ha"]), 8) == 2.78e-6, "ICl energy range")
+
+for row in rows("units.csv"):
+    maximum = max(float(row[f"overlap_{n}"]) for n in range(1, 6))
+    require(maximum == {"CPU": 5.928e-12, "H100": 3.248e-12}[row["platform"]], row)
+    require(float(row["response"]) < 2.1e-9, row)
 
 operators = rows("operators.csv")
 checks = rows("regressions.csv")
@@ -155,3 +161,5 @@ for code, stem, ext, target in (("QE", "nl-qe", ".in", "0.077"), ("SIRIUS", "pd-
     differences = [(value(name + ".inp") - high) * 1000 for name in matched[:3]]
     require(round(differences[-1], 3) == Decimal(target), code)
     print("BrCl CP2K minus", code, "in mHa", *differences)
+
+runpy.run_path(str(root / "code/b200/verify.py"), run_name="__main__")

@@ -1,0 +1,11 @@
+diff --git a/src/pseudopotentials/semilocal_ecp_gpu.cu b/src/pseudopotentials/semilocal_ecp_gpu.cu
+--- a/src/pseudopotentials/semilocal_ecp_gpu.cu
++++ b/src/pseudopotentials/semilocal_ecp_gpu.cu
+@@ -142,5 +142,5 @@
+   }
+-  p[row + j * n] = v;
+-  wp[row + j * n] = v * weights[row];
++  p[row + j * n] = double(__double2float_rn(v));
++  wp[row + j * n] = double(__double2float_rn(v * weights[row]));
+   if (forces) {
+     p[row + (j + k) * n] = dx;
