@@ -1,0 +1,49 @@
+diff --git a/src/pseudopotentials/semilocal_ecp.F b/src/pseudopotentials/semilocal_ecp.F
+--- a/src/pseudopotentials/semilocal_ecp.F
++++ b/src/pseudopotentials/semilocal_ecp.F
+@@ -846,7 +846,7 @@
+       REAL(dp), INTENT(IN)                               :: basis(:, :), weight(:), budget
+       TYPE(radial_channel), INTENT(OUT)                  :: channel
+ 
+-      INTEGER                                            :: i, info, k, m, n
++      INTEGER                                            :: i, info, k, m, n, kmax, lower, upper
+       INTEGER, ALLOCATABLE                               :: pivot(:)
+       REAL(dp)                                           :: norm, query(1), residual
+       REAL(dp), ALLOCATABLE                              :: diff(:, :), dual(:, :), interp(:, :), &
+@@ -875,7 +875,11 @@
+          IF (ABS(qr(k + 1, k + 1)) <= EPSILON(1.0_dp)*ABS(qr(1, 1))) EXIT
+          k = k + 1
+       END DO
+-      IF (k == n) RETURN
++      kmax = k
++      lower = 1
++      upper = kmax
++      DO WHILE (lower <= upper)
++      k = (lower + upper)/2
+       ALLOCATE (interp(k, n), dual(k, n), diff(m, n))
+       interp = 0.0_dp
+       DO i = 1, k
+@@ -896,12 +900,21 @@
+          residual = residual + norm*SUM(ABS(diff(:, i) - basis(:, pivot(i))*SCALE(pivot(i))))
+          dual(:, i) = SIGN(1.0_dp, weight(pivot(i)))*interp(:, i)
+       END DO
+-      IF (.NOT. (residual <= budget)) RETURN
++      IF (residual <= budget) THEN
++         upper = k-1
++         IF (ALLOCATED(channel%pick)) DEALLOCATE(channel%pick,channel%metric)
++      ELSE
++         lower = k+1
++         DEALLOCATE(interp,dual,diff)
++         CYCLE
++      END IF
+       ALLOCATE (channel%pick, SOURCE=pivot(:k))
+       ALLOCATE (channel%metric(k, k))
+       channel%metric = MATMUL(interp, TRANSPOSE(dual))
+       channel%metric = 0.5_dp*(channel%metric + TRANSPOSE(channel%metric))
+-      WRITE(*,*) 'RADIAL_PICK', k, k
++      DEALLOCATE(interp,dual,diff)
++      END DO
++      IF (allocated(channel%pick)) WRITE(*,*) "RADIAL_PICK", kmax, size(channel%pick)
+    END SUBROUTINE channel_qr
+ 
+ ! **************************************************************************************************

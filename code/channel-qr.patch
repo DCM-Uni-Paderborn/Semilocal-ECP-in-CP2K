@@ -1,0 +1,289 @@
+diff --git a/src/pseudopotentials/semilocal_ecp.F b/src/pseudopotentials/semilocal_ecp.F
+--- a/src/pseudopotentials/semilocal_ecp.F
++++ b/src/pseudopotentials/semilocal_ecp.F
+@@ -31,7 +31,13 @@
+    PRIVATE
+    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'semilocal_ecp'
+ 
++   TYPE :: radial_channel
++      INTEGER, ALLOCATABLE :: pick(:)
++      REAL(dp), ALLOCATABLE :: metric(:, :)
++   END TYPE radial_channel
++
+    TYPE, PUBLIC :: ecp_plan
++      TYPE(radial_channel), ALLOCATABLE :: channels(:)
+       TYPE(upf_projector_type) :: angular
+       REAL(dp), ALLOCATABLE :: x(:), w(:)
+       REAL(dp), ALLOCATABLE :: nodes(:), metric(:, :)
+@@ -538,17 +544,19 @@
+ !> \param r Radial nodes.
+ !> \param panel Contracted columns, followed by Cartesian derivatives if requested.
+ !> \param scratch Reusable storage private to this worker.
++!> \param channels Selected radii per angular momentum, if compressed.
+ ! **************************************************************************************************
+-   SUBROUTINE project(site, r, panel, scratch)
++   SUBROUTINE project(site, r, panel, scratch, channels)
+       TYPE(ecp_neighbour), INTENT(IN)                    :: site
+       REAL(dp), INTENT(IN)                               :: r(:)
+       REAL(dp), CONTIGUOUS, INTENT(INOUT)                :: panel(:, :, 0:)
+       TYPE(ecp_work), INTENT(INOUT), TARGET              :: scratch
++      TYPE(radial_channel), INTENT(IN), OPTIONAL         :: channels(0:)
+ 
+       INTEGER                                            :: axis, degree, ell, extra, first, g, i, &
+                                                             ip, iset, j, k, lambda, lmax, m, n, &
+                                                             nc, ncells, nh, nharm, nr, ns, off, &
+-                                                            offset, q, s
++                                                            offset, q, rows, s
+       INTEGER, CONTIGUOUS, POINTER                       :: map(:, :, :)
+       REAL(dp)                                           :: fac, z
+       REAL(dp), CONTIGUOUS, POINTER                      :: cart(:, :), centered(:, :), deriv(:, :), &
+@@ -556,7 +564,7 @@
+ 
+       nr = SIZE(r)
+       nh = SIZE(site%angular, 2)
+-      n = nr*nh
++      n = SIZE(panel, 1)
+       extra = MIN(1, UBOUND(panel, 3))
+       ASSOCIATE (basis => site%basis)
+          lmax = MAXVAL(basis%lmax(:basis%nset)) + extra
+@@ -606,22 +614,39 @@
+                   DO s = 1, nc
+                      i = SUM(indco(:, s))
+                      ! Multiplying by i direction cosines changes ell by +/-1 at each step.
++                     offset = 0
+                      DO ell = 0, nharm - lmax - 1
++                        rows = nr
++                        IF (PRESENT(channels)) rows = SIZE(channels(ell)%pick)
+                         DO m = ell**2 + 1, (ell + 1)**2
+-                           offset = (m - 1)*nr
+-                           centered(offset + 1:offset + nr, s) = 0.0_dp
++                           centered(offset + 1:offset + rows, s) = 0.0_dp
+                            DO lambda = MAX(ell - i, MOD(ell + i, 2)), ell + i, 2
+                               fac = site%angular(s, m, lambda)
+                               IF (fac == 0.0_dp) CYCLE
++                              IF (PRESENT(channels)) THEN
+ !$OMP SIMD
+-                              DO q = 1, nr
+-                                 centered(offset + q, s) = centered(offset + q, s) + fac*radial(q, lambda)
+-                              END DO
+-                           END DO
++                                 DO q = 1, rows
++                                    centered(offset + q, s) = centered(offset + q, s) + fac*radial(channels(ell)%pick(q), lambda)
++                                 END DO
++                              ELSE
+ !$OMP SIMD
+-                           DO q = 1, nr
+-                              centered(offset + q, s) = centered(offset + q, s)*powers(q, i)
++                                 DO q = 1, nr
++                                    centered(offset + q, s) = centered(offset + q, s) + fac*radial(q, lambda)
++                                 END DO
++                              END IF
+                            END DO
++                           IF (PRESENT(channels)) THEN
++!$OMP SIMD
++                              DO q = 1, rows
++                                 centered(offset + q, s) = centered(offset + q, s)*powers(channels(ell)%pick(q), i)
++                              END DO
++                           ELSE
++!$OMP SIMD
++                              DO q = 1, nr
++                                 centered(offset + q, s) = centered(offset + q, s)*powers(q, i)
++                              END DO
++                           END IF
++                           offset = offset + rows
+                         END DO
+                      END DO
+                   END DO
+@@ -811,6 +836,75 @@
+    END SUBROUTINE expand_metric
+ 
+ ! **************************************************************************************************
++!> \brief Interpolate individual projections on the common product pivots.
++!> \param basis Normalised radial monomials of parity l.
++!> \param weight Signed weights on the common pivots.
++!> \param budget Remaining absolute error budget for this channel.
++!> \param channel Interpolation indices and signed bilinear form.
++! **************************************************************************************************
++   SUBROUTINE channel_qr(basis, weight, budget, channel)
++      REAL(dp), INTENT(IN)                               :: basis(:, :), weight(:), budget
++      TYPE(radial_channel), INTENT(OUT)                  :: channel
++
++      INTEGER                                            :: i, info, k, m, n
++      INTEGER, ALLOCATABLE                               :: pivot(:)
++      REAL(dp)                                           :: norm, query(1), residual
++      REAL(dp), ALLOCATABLE                              :: diff(:, :), dual(:, :), interp(:, :), &
++                                                            qr(:, :), SCALE(:), tau(:), work(:)
++
++      m = SIZE(basis, 1)
++      n = SIZE(basis, 2)
++      IF (m == 0 .OR. budget <= 0.0_dp) RETURN
++      ALLOCATE (pivot(n), qr(m, n), tau(MIN(m, n)), SCALE(n))
++      scale = SQRT(ABS(weight))
++      IF (MAXVAL(scale) == 0.0_dp) THEN
++         ALLOCATE (channel%pick(0), channel%metric(0, 0))
++         RETURN
++      END IF
++      DO i = 1, n
++         qr(:, i) = basis(:, i)*SCALE(i)
++      END DO
++      pivot = 0
++      CALL dgeqp3(m, n, qr, m, pivot, tau, query, -1, info)
++      IF (info /= 0) RETURN
++      ALLOCATE (work(CEILING(query(1))))
++      CALL dgeqp3(m, n, qr, m, pivot, tau, work, SIZE(work), info)
++      IF (info /= 0) RETURN
++      k = 1
++      DO WHILE (k < MIN(m, n))
++         IF (ABS(qr(k + 1, k + 1)) <= EPSILON(1.0_dp)*ABS(qr(1, 1))) EXIT
++         k = k + 1
++      END DO
++      IF (k == n) RETURN
++      ALLOCATE (interp(k, n), dual(k, n), diff(m, n))
++      interp = 0.0_dp
++      DO i = 1, k
++         interp(i, i) = 1.0_dp
++      END DO
++      interp(:, k + 1:) = qr(:k, k + 1:)
++      CALL dtrsm('L', 'U', 'N', 'N', k, n - k, 1.0_dp, qr, m, interp(1, k + 1), k)
++      DO i = 1, k
++         interp(i, :) = interp(i, :)*SCALE(pivot(i))
++      END DO
++
++      ! Bound the L1 error in all products using A A^T - B B^T =
++      ! (A-B) A^T + B (A-B)^T, with independent signs for each column.
++      diff = MATMUL(basis(:, pivot(:k)), interp)
++      residual = 0.0_dp
++      DO i = 1, n
++         norm = SUM(ABS(diff(:, i))) + SUM(ABS(basis(:, pivot(i))))*SCALE(pivot(i))
++         residual = residual + norm*SUM(ABS(diff(:, i) - basis(:, pivot(i))*SCALE(pivot(i))))
++         dual(:, i) = SIGN(1.0_dp, weight(pivot(i)))*interp(:, i)
++      END DO
++      IF (.NOT. (residual <= budget)) RETURN
++      ALLOCATE (channel%pick, SOURCE=pivot(:k))
++      ALLOCATE (channel%metric(k, k))
++      channel%metric = MATMUL(interp, TRANSPOSE(dual))
++      channel%metric = 0.5_dp*(channel%metric + TRANSPOSE(channel%metric))
++      WRITE(*,*) 'RADIAL_PICK', k, k
++   END SUBROUTINE channel_qr
++
++! **************************************************************************************************
+ !> \brief Interpolate Gaussian product moments on a subset of the radial grid.
+ !> \param plan Kind-specific angular data and original Gauss rule.
+ !> \param pot Unmodified semilocal ECP.
+@@ -833,6 +927,7 @@
+                                                             metric(:, :), moments(:, :), qr(:, :), &
+                                                             r(:), SCALE(:), tau(:), w(:), x(:)
+ 
++      IF (ALLOCATED(plan%channels)) DEALLOCATE (plan%channels)
+       IF (ALLOCATED(plan%nodes)) DEALLOCATE (plan%nodes, plan%metric)
+       IF (.NOT. plan%ready .OR. zmax <= 0.0_dp) RETURN
+       eps = 1.0e-12_dp
+@@ -947,8 +1042,25 @@
+          j = MINLOC(index_, DIM=1)
+          plan%nodes(i) = r(index_(j))
+          plan%metric(i, :) = coeff(j, :)
++         pivot(i) = index_(j)
+          index_(j) = HUGE(j)
+       END DO
++
++      ! On CPUs, reduce the projection rows as well as the product grid.
++      ! For angular momentum l, only powers l,l+2,... occur. Their envelope
++      ! is the square root of the corresponding Gaussian product moment.
++      ! CUDA retains the regular, diagonal metric for batched products.
++      WRITE(*,*) 'RADIAL_SHARED',rank
++      IF (plan%use_device .OR. REAL(m, dp)*rank*nl > work) RETURN
++      ALLOCATE (plan%channels(0:nl - 1))
++      DO l = 0, nl - 1
++         CALL channel_qr(SQRT(moments(l + 1:m:2, pivot(:rank))), plan%metric(:, l + 1), &
++                         (eps - residual)*mass(l + 1), plan%channels(l))
++         IF (.NOT. ALLOCATED(plan%channels(l)%pick)) THEN
++            DEALLOCATE (plan%channels)
++            RETURN
++         END IF
++      END DO
+    END SUBROUTINE ecp_compress
+ 
+ ! **************************************************************************************************
+@@ -960,23 +1072,32 @@
+ !> \param forces Compute projection derivatives.
+ !> \param atom_energy Per-centre energy from the input density.
+ !> \param scratch Reusable storage private to this worker.
++!> \param channels Optional compact radial rules.
+ ! **************************************************************************************************
+-   SUBROUTINE integrate(center, pot, r, w, forces, atom_energy, scratch)
++   SUBROUTINE integrate(center, pot, r, w, forces, atom_energy, scratch, channels)
+       TYPE(ecp_center), INTENT(INOUT)                    :: center
+       TYPE(sgp_potential_type), INTENT(IN)               :: pot
+       REAL(dp), INTENT(IN)                               :: r(:), w(:, :)
+       LOGICAL, INTENT(IN)                                :: forces
+       REAL(dp), INTENT(INOUT)                            :: atom_energy
+       TYPE(ecp_work), INTENT(INOUT), TARGET              :: scratch
++      TYPE(radial_channel), INTENT(IN), OPTIONAL         :: channels(0:)
+ 
+-      INTEGER                                            :: axis, extra, first, g, i, j, k, n, nr, &
+-                                                            nt, off, tile, x
++      INTEGER                                            :: axis, extra, first, g, i, j, k, l, m, n, &
++                                                            nr, nt, off, rows, tile, x
+       LOGICAL                                            :: response
+       REAL(dp), CONTIGUOUS, POINTER                      :: adj(:, :), d(:, :), p(:, :, :), v(:, :), &
+                                                             weighted(:, :), weights(:)
+ 
+       nr = SIZE(r)
+       n = nr*(pot%sl_lmax + 1)**2
++      IF (PRESENT(channels)) THEN
++         n = 0
++         DO l = 0, pot%sl_lmax
++            n = n + (2*l + 1)*SIZE(channels(l)%pick)
++         END DO
++         IF (n == 0) RETURN
++      END IF
+       k = 0
+       DO i = 1, center%count
+          ASSOCIATE (site => center%sites(i))
+@@ -1010,15 +1131,28 @@
+       IF (forces) adj(1:n, 1:tile) => scratch%panel(off + k*tile + 1:off + (k + n)*tile)
+       p = 0.0_dp
+       DO i = 1, center%count
+-         IF (ANY(center%sites(i)%groups%offset >= 0)) CALL project(center%sites(i), r, p, scratch)
++         IF (ANY(center%sites(i)%groups%offset >= 0)) CALL project(center%sites(i), r, p, scratch, channels)
+       END DO
+-      CALL expand_metric(w, weights)
+-      DO j = 1, k
++      IF (PRESENT(channels)) THEN
++         off = 1
++         DO l = 0, pot%sl_lmax
++            rows = SIZE(channels(l)%pick)
++            IF (rows == 0) CYCLE
++            DO m = l*l, (l + 1)**2 - 1
++               CALL DGEMM("N", "N", rows, k, rows, 1.0_dp, channels(l)%metric(1, 1), rows, &
++                          p(off, 1, 0), n, 0.0_dp, weighted(off, 1), n)
++               off = off + rows
++            END DO
++         END DO
++      ELSE
++         CALL expand_metric(w, weights)
++         DO j = 1, k
+ !$OMP SIMD
+-         DO i = 1, n
+-            weighted(i, j) = p(i, j, 0)*weights(i)
++            DO i = 1, n
++               weighted(i, j) = p(i, j, 0)*weights(i)
++            END DO
+          END DO
+-      END DO
++      END IF
+ 
+       ! Limit the quadratic intermediate to one panel's worth of storage.
+ 
+@@ -1151,6 +1285,11 @@
+                CYCLE
+             END IF
+ #endif
++            IF (ALLOCATED(item%plan%channels)) THEN
++               CALL integrate(item%center, item%pot, buf%nodes, buf%quadrature, &
++                              forces, item%energy, scratch, item%plan%channels)
++               CYCLE
++            END IF
+             nq = SIZE(item%plan%x)
+             DO i = 1, SIZE(buf%nodes), nq
+                last = MIN(SIZE(buf%nodes), i + nq - 1)

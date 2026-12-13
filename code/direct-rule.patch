@@ -1,0 +1,27 @@
+diff --git a/src/pseudopotentials/semilocal_ecp.F b/src/pseudopotentials/semilocal_ecp.F
+--- a/src/pseudopotentials/semilocal_ecp.F
++++ b/src/pseudopotentials/semilocal_ecp.F
+@@ -901,7 +901,6 @@
+       ALLOCATE (channel%metric(k, k))
+       channel%metric = MATMUL(interp, TRANSPOSE(dual))
+       channel%metric = 0.5_dp*(channel%metric + TRANSPOSE(channel%metric))
+-      WRITE(*,*) 'RADIAL_PICK', k, k
+    END SUBROUTINE channel_qr
+ 
+ ! **************************************************************************************************
+@@ -930,6 +929,7 @@
+       IF (ALLOCATED(plan%channels)) DEALLOCATE (plan%channels)
+       IF (ALLOCATED(plan%nodes)) DEALLOCATE (plan%nodes, plan%metric)
+       IF (.NOT. plan%ready .OR. zmax <= 0.0_dp) RETURN
++      RETURN
+       eps = 1.0e-12_dp
+       IF (PRESENT(tolerance)) eps = tolerance
+       CPASSERT(eps >= EPSILON(1.0_dp) .AND. eps < 1.0_dp)
+@@ -1050,7 +1050,6 @@
+       ! For angular momentum l, only powers l,l+2,... occur. Their envelope
+       ! is the square root of the corresponding Gaussian product moment.
+       ! CUDA retains the regular, diagonal metric for batched products.
+-      WRITE(*,*) 'RADIAL_SHARED',rank
+       IF (plan%use_device .OR. REAL(m, dp)*rank*nl > work) RETURN
+       ALLOCATE (plan%channels(0:nl - 1))
+       DO l = 0, nl - 1

@@ -6,6 +6,8 @@ from math import isclose, isfinite
 from pathlib import Path
 import runpy
 from statistics import median
+import subprocess
+import sys
 
 root = Path(__file__).resolve().parent
 
@@ -163,3 +165,5 @@ for code, stem, ext, target in (("QE", "nl-qe", ".in", "0.077"), ("SIRIUS", "pd-
     print("BrCl CP2K minus", code, "in mHa", *differences)
 
 runpy.run_path(str(root / "code/b200/verify.py"), run_name="__main__")
+for script in ("radial.py", "b200/retention.py"):
+    subprocess.run([sys.executable, "-B", str(root / "code" / script)], check=True)

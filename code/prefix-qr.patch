@@ -1,0 +1,57 @@
+diff --git a/src/pseudopotentials/semilocal_ecp.F b/src/pseudopotentials/semilocal_ecp.F
+--- a/src/pseudopotentials/semilocal_ecp.F
++++ b/src/pseudopotentials/semilocal_ecp.F
+@@ -932,7 +932,9 @@
+       REAL(dp), INTENT(IN), OPTIONAL                     :: tolerance
+ 
+       INTEGER                                            :: degree, i, info, j, l, lwork, m, n, nl, &
+-                                                            nq, rank
++                                                            nq, rank, maxrank, test_rank, stat
++      CHARACTER(LEN=16) :: arg
++      INTEGER, ALLOCATABLE :: initial(:)
+       INTEGER, ALLOCATABLE                               :: index_(:), pivot(:)
+       REAL(dp)                                           :: a, beta, bound, eps, extent, h, limit, &
+                                                             lo, query(1), ratio, residual, tail
+@@ -1024,6 +1026,20 @@
+          rank = rank + 1
+       END DO
+       IF (rank >= n .OR. ANY(SCALE(pivot(:rank)) == 0.0_dp)) RETURN
++      CALL get_environment_variable('ECP_PREFIX', arg, STATUS=stat)
++      IF (stat == 0) THEN
++         READ(arg, *) test_rank
++         IF (test_rank < 1 .OR. test_rank > rank) ERROR STOP 'invalid prefix'
++         rank = test_rank
++      END IF
++      maxrank = rank
++      ALLOCATE (initial, SOURCE=pivot)
++      DO test_rank = MERGE(maxrank, 1, stat == 0), maxrank
++         rank = test_rank
++         pivot(:) = initial
++         IF (ALLOCATED(plan%channels)) DEALLOCATE (plan%channels)
++         IF (ALLOCATED(plan%nodes)) DEALLOCATE (plan%nodes, plan%metric)
++         IF (ALLOCATED(coeff)) DEALLOCATE (coeff, index_)
+       ! R11^{-1} R12 interpolates weighted columns. Contract R12 with
+       ! the signed channel weights first, then solve the small system.
+       ALLOCATE (coeff(rank, nl), index_(rank))
+@@ -1047,7 +1063,8 @@
+          residual = MAX(residual, (SUM(ABS(MATMUL(moments, w(:n)))) + bound*SUM(ABS(w(:n))))/mass(l))
+       END DO
+       residual = residual + tail
+-      IF (.NOT. (residual <= eps)) RETURN
++      WRITE(*,*) "RADIAL_PREFIX", rank, residual
++      IF (.NOT. (residual <= eps)) CYCLE
+       ! Restore increasing radii for primitive screening in the CPU panels.
+       index_(:) = pivot(:rank)
+       ALLOCATE (plan%nodes(rank), plan%metric(rank, nl))
+@@ -1071,9 +1088,10 @@
+                          (eps - residual)*mass(l + 1), plan%channels(l))
+          IF (.NOT. ALLOCATED(plan%channels(l)%pick)) THEN
+             DEALLOCATE (plan%channels)
+-            RETURN
++            EXIT
+          END IF
+       END DO
++      END DO
+    END SUBROUTINE ecp_compress
+ 
+ ! **************************************************************************************************

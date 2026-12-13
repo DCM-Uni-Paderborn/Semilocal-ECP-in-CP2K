@@ -26,6 +26,8 @@ and finite-difference forces and stress.
 | Microcanonical ICl and precision | [100 fs trajectory summary](data/nve100.csv), [rounded factors](data/precision.csv) |
 | Relativistic checks | [Matrix elements](data/operators.csv), [energies and forces](data/molecules.csv) |
 | Radial compression with pivoted QR | [Rn100](data/qr.csv), [paired test](#radial-compression) |
+| Channel ranks and microcanonical Rn2 | [Prefix scan](data/rn-prefix.csv), [trajectories](data/rn-nve.csv), [protocol](#channel-ranks-and-dynamics) |
+| Fixed-geometry matrix retention on B200 | [Rn100](data/b200/retention.csv), [protocol](#matrix-retention) |
 | Relativistic UPF including core response | [BrCl](data/upf.csv), [inputs](upf) |
 | CP2K regression tests | [Individual checks](data/regressions.csv) |
 
@@ -154,6 +156,55 @@ compares the **median** of three sampled maxima. Errors are absolute values
 relative to the corresponding original run (Ha, Ha/bohr, bar).
 The dense SVD alternative is discussed theoretically and is not timed.
 
+## Channel ranks and dynamics
+
+These are separate numerical tests, not the Rn100 timing series. Start each
+variant from `cp2k_upf` in [versions.json](versions.json), apply
+[the UPF patch](code/relativistic-upf.patch) and then
+[the channel patch](code/channel-qr.patch) with `git apply`. The latter
+adds the second QR and prints the shared size and the five channel ranks.
+The following changes are relative to that common starting point.
+
+| Directory | Additional patches in order | Environment |
+| --- | --- | --- |
+| uncompressed | [Direct panels](code/direct-rule.patch) | unset ECP_PREFIX |
+| default | none | unset ECP_PREFIX |
+| budget | [Interval search](code/interval-qr.patch) | unset ECP_PREFIX |
+| compact | [Interval search](code/interval-qr.patch), [prefix scan](code/prefix-qr.patch) | ECP_PREFIX=56 |
+
+Build the CPU executable for each variant with consistency checks off, MPI,
+OpenMP, OpenBLAS, ScaLAPACK and FFTW3. The runs used GCC 14.3, Fortran
+`-O1`, Open MPI 5.0.8, OpenBLAS 0.3.30, one process, four OpenMP threads
+and serial BLAS on AMD EPYC Turin. Only the semilocal module differs.
+The measurements loaded that module into the shared Release build at
+startup. Recompiling each variant separately avoids dynamic interposition.
+
+Use the compact executable first with `ECP_PREFIX` **unset** and
+[rn-prefix.inp](inputs/rn-prefix.inp). It scans leading subsets of
+the common pivot sequence at the initial geometry, independently for
+the two builds. Empty rank fields indicate rejection of the common
+rule. Then run [rn-nve.inp](inputs/rn-nve.inp) in each directory with
+the setting in the table, e.g. `cp2k.psmp -i rn-nve.inp -o md.log`.
+All runs require [ECP_BASIS_POT](inputs/ECP_BASIS_POT) in the working
+directory. The four trajectories start independently from the same
+positions and velocities. No restart is used.
+
+To regenerate the two CSV files, set `R` to the absolute path of
+[radial.py](code/radial.py) and run from the parent of the case directories:
+
+~~~bash
+python3 "$R" scan scan/md.log > rn-prefix.csv
+python3 "$R" uncompressed default budget compact > rn-nve.csv
+~~~
+
+The trajectory records give the step (0.5 fs), potential energy (Ha),
+change in conserved energy per atom since step zero (K), common size and
+five ranks for each build, positions (angstrom) and force components
+(Ha/bohr). The verifier compares corresponding steps, including successive
+differences of each force component, to the uncompressed trajectory.
+The prefix optimum is restricted to this pivot order and the channel
+ranks found by the interval search.
+
 ## B200 arithmetic (Table 3)
 
 The [inputs](inputs) are `rn36`, `rncompact`, `rn64`, `rn100` and
@@ -224,6 +275,37 @@ nanoseconds by kernel name (first 110 characters). The
 work on other streams. Each Rn100 trace contains 150 such ranges across
 four threads for 100 centers. Software tracing was used. The kernel sums
 include concurrency and are not wall times. No profiled runs enter Table 3.
+
+## Matrix retention
+
+Use the B200 configuration above, but in a separate build apply
+[the channel patch](code/channel-qr.patch) and then
+[matrix retention](code/matrix-reuse.patch) after the UPF patch.
+The GPU keeps the common diagonal rule. Build the resulting binary
+directly and put it at `compare/cp2k.psmp` instead of running the arithmetic
+relink script. Both controls sort the orbital images by atom and periodic
+image. The host lookup assumes exactly one matrix and one force evaluation
+at a single geometry, on one MPI rank. Do not use this experiment for MD.
+
+Use the same [Rn100 input](inputs/rn100.inp), basis, FP64 restart,
+thread settings and [monitor](code/b200/measure.py) as above. Run a
+separate check (`verify`) that recomputes and compares the stored
+matrices. Only `fp64` (recompute) and `carry` (reuse) enter timed comparisons.
+
+~~~bash
+taskset -c 16-19 python3 "$B/measure.py" rn100 verify 2
+for rep in 1 2 3; do
+    for mode in fp64 carry; do
+        taskset -c 16-19 python3 "$B/measure.py" rn100 "$mode" "$rep"
+    done
+done
+python3 "$B/retention.py" runs/rn100/{fp64-{1,2,3},carry-{1,2,3},verify-2} > retention.csv
+~~~
+
+[The verifier](code/b200/retention.py) checks all nine pairings of
+the timed runs. The matrix discrepancy is the largest absolute element
+difference across 100 centers in the separate check. Storage is the sum
+of double-precision matrix sizes, distinct from the process high-water mark.
 
 ## Relativistic BrCl with nonlinear core corrections
 

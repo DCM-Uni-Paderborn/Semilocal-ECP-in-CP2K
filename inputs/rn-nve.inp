@@ -1,0 +1,70 @@
+&GLOBAL
+  PROJECT radial
+  RUN_TYPE MD
+&END GLOBAL
+
+&FORCE_EVAL
+  &DFT
+    BASIS_SET_FILE_NAME ./ECP_BASIS_POT
+    POTENTIAL_FILE_NAME ./ECP_BASIS_POT
+    &MGRID
+      CUTOFF 400
+      NGRIDS 5
+      REL_CUTOFF 40
+    &END MGRID
+    &QS
+      EPS_DEFAULT 1.0E-12
+      METHOD GAPW
+    &END QS
+    &SCF
+      EPS_SCF 1.0E-8
+      MAX_SCF 60
+      SCF_GUESS ATOMIC
+    &END SCF
+    &XC
+      &XC_FUNCTIONAL LDA
+      &END XC_FUNCTIONAL
+    &END XC
+  &END DFT
+  &SUBSYS
+    &CELL
+      ABC 5.0 5.0 10.0
+    &END CELL
+    &COORD
+      Rn  0.00000    0.00000     0.00000
+      Rn  0.17500    0.05500     4.10000
+    &END COORD
+    &VELOCITY
+      0.000025  0.000013  0.000120
+     -0.000025 -0.000013 -0.000120
+    &END VELOCITY
+    &KIND Rn
+      BASIS_SET Stuttgart-RLC
+      POTENTIAL ECP Stuttgart_RLC_ECP
+    &END KIND
+  &END SUBSYS
+  &PRINT
+    &FORCES ON
+      NDIGITS 16
+      &EACH
+        MD 1
+      &END EACH
+    &END FORCES
+  &END PRINT
+&END FORCE_EVAL
+
+&MOTION
+  &MD
+    ENSEMBLE NVE
+    STEPS 240
+    TIMESTEP 0.5
+  &END MD
+  &PRINT
+    &FORCES
+      &EACH
+        MD 1
+      &END EACH
+      ADD_LAST NUMERIC
+    &END FORCES
+  &END PRINT
+&END MOTION
