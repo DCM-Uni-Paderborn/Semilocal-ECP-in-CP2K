@@ -1,0 +1,183 @@
+diff --git a/src/pseudopotentials/semilocal_ecp.F b/src/pseudopotentials/semilocal_ecp.F
+--- a/src/pseudopotentials/semilocal_ecp.F
++++ b/src/pseudopotentials/semilocal_ecp.F
+@@ -846,75 +846,86 @@
+       REAL(dp), INTENT(IN)                               :: basis(:, :), weight(:), budget
+       TYPE(radial_channel), INTENT(OUT)                  :: channel
+ 
+-      INTEGER                                            :: i, info, k, m, n, kmax, lower, upper
++      INTEGER                                            :: i, info, k, m, n, pass, rows
+       INTEGER, ALLOCATABLE                               :: pivot(:)
+-      REAL(dp)                                           :: norm, query(1), residual
+-      REAL(dp), ALLOCATABLE                              :: diff(:, :), dual(:, :), interp(:, :), &
+-                                                            qr(:, :), SCALE(:), tau(:), work(:)
++      REAL(dp)                                           :: norm, query(1), residual, unused(1)
++      REAL(dp), ALLOCATABLE                              :: diff(:, :), dual(:, :), interp(:, :), qr(:, :), &
++                                                            scale(:), sigma(:), tau(:), vt(:, :), work(:), x(:, :)
++      TYPE(radial_channel)                               :: trial(2)
+ 
+       m = SIZE(basis, 1)
+       n = SIZE(basis, 2)
+-      IF (m == 0 .OR. budget <= 0.0_dp) RETURN
+-      ALLOCATE (pivot(n), qr(m, n), tau(MIN(m, n)), SCALE(n))
+-      scale = SQRT(ABS(weight))
+-      IF (MAXVAL(scale) == 0.0_dp) THEN
+-         ALLOCATE (channel%pick(0), channel%metric(0, 0))
+-         RETURN
+-      END IF
++      IF (m < n .OR. budget <= 0.0_dp) RETURN
++      ALLOCATE (pivot(n), qr(m, n), tau(n), scale(n), sigma(n), vt(n, n), x(m, n))
++      scale(:) = SQRT(ABS(weight))
++      IF (MAXVAL(scale) == 0.0_dp) RETURN
+       DO i = 1, n
+-         qr(:, i) = basis(:, i)*SCALE(i)
++         x(:, i) = basis(:, i)*scale(i)
+       END DO
+-      pivot = 0
++      qr(:, :) = x
++      CALL dgesvd('N', 'S', m, n, qr, m, sigma, unused, 1, vt, n, query, -1, info)
++      IF (info /= 0) ERROR STOP 'DGESVD workspace'
++      ALLOCATE (work(CEILING(query(1))))
++      CALL dgesvd('N', 'S', m, n, qr, m, sigma, unused, 1, vt, n, work, SIZE(work), info)
++      IF (info /= 0) ERROR STOP 'DGESVD'
++      DEALLOCATE (work)
++      pivot(:) = 0
+       CALL dgeqp3(m, n, qr, m, pivot, tau, query, -1, info)
+-      IF (info /= 0) RETURN
++      IF (info /= 0) ERROR STOP 'DGEQP3 workspace'
+       ALLOCATE (work(CEILING(query(1))))
+-      CALL dgeqp3(m, n, qr, m, pivot, tau, work, SIZE(work), info)
+-      IF (info /= 0) RETURN
+-      k = 1
+-      DO WHILE (k < MIN(m, n))
+-         IF (ABS(qr(k + 1, k + 1)) <= EPSILON(1.0_dp)*ABS(qr(1, 1))) EXIT
+-         k = k + 1
+-      END DO
+-      kmax = k
+-      lower = 1
+-      upper = kmax
+-      DO WHILE (lower <= upper)
+-      k = (lower + upper)/2
+-      ALLOCATE (interp(k, n), dual(k, n), diff(m, n))
+-      interp = 0.0_dp
+-      DO i = 1, k
+-         interp(i, i) = 1.0_dp
+-      END DO
+-      interp(:, k + 1:) = qr(:k, k + 1:)
+-      CALL dtrsm('L', 'U', 'N', 'N', k, n - k, 1.0_dp, qr, m, interp(1, k + 1), k)
+-      DO i = 1, k
+-         interp(i, :) = interp(i, :)*SCALE(pivot(i))
+-      END DO
+-
+-      ! Bound the L1 error in all products using A A^T - B B^T =
+-      ! (A-B) A^T + B (A-B)^T, with independent signs for each column.
+-      diff = MATMUL(basis(:, pivot(:k)), interp)
+-      residual = 0.0_dp
+-      DO i = 1, n
+-         norm = SUM(ABS(diff(:, i))) + SUM(ABS(basis(:, pivot(i))))*SCALE(pivot(i))
+-         residual = residual + norm*SUM(ABS(diff(:, i) - basis(:, pivot(i))*SCALE(pivot(i))))
+-         dual(:, i) = SIGN(1.0_dp, weight(pivot(i)))*interp(:, i)
+-      END DO
+-      IF (residual <= budget) THEN
+-         upper = k-1
+-         IF (ALLOCATED(channel%pick)) DEALLOCATE(channel%pick,channel%metric)
+-      ELSE
+-         lower = k+1
+-         DEALLOCATE(interp,dual,diff)
+-         CYCLE
+-      END IF
+-      ALLOCATE (channel%pick, SOURCE=pivot(:k))
+-      ALLOCATE (channel%metric(k, k))
+-      channel%metric = MATMUL(interp, TRANSPOSE(dual))
+-      channel%metric = 0.5_dp*(channel%metric + TRANSPOSE(channel%metric))
+-      DEALLOCATE(interp,dual,diff)
++      DO pass = 1, 2
++         ! Compare pivoting the full envelope with pivoting its right singular vectors.
++         rows = m
++         DO k = 1, n - 1
++            IF (pass == 2) rows = k
++            IF (k == 1 .OR. pass == 2) THEN
++               IF (pass == 1) THEN
++                  qr(:, :) = x
++               ELSE
++                  qr(:k, :) = vt(:k, :)
++               END IF
++               pivot(:) = 0
++               CALL dgeqp3(rows, n, qr, m, pivot, tau, work, SIZE(work), info)
++               IF (info /= 0) ERROR STOP 'DGEQP3'
++            END IF
++            IF (ABS(qr(k, k)) <= EPSILON(1.0_dp)*ABS(qr(1, 1))) CYCLE
++            ALLOCATE (interp(k, n), diff(m, n))
++            interp(:, :) = 0.0_dp
++            DO i = 1, k
++               interp(i, i) = 1.0_dp
++            END DO
++            interp(:, k + 1:) = qr(:k, k + 1:)
++            CALL dtrsm('L', 'U', 'N', 'N', k, n - k, 1.0_dp, qr, m, interp(1, k + 1), k)
++            DO i = 1, k
++               interp(i, :) = interp(i, :)*scale(pivot(i))
++            END DO
++            diff(:, :) = MATMUL(basis(:, pivot(:k)), interp)
++            residual = 0.0_dp
++            DO i = 1, n
++               norm = SUM(ABS(diff(:, i))) + SUM(ABS(x(:, pivot(i))))
++               residual = residual + norm*SUM(ABS(diff(:, i) - x(:, pivot(i))))
++            END DO
++            IF (residual <= budget) THEN
++               ALLOCATE (trial(pass)%pick, SOURCE=pivot(:k))
++               ALLOCATE (trial(pass)%metric(k, k), dual(k, n))
++               DO i = 1, n
++                  dual(:, i) = SIGN(1.0_dp, weight(pivot(i)))*interp(:, i)
++               END DO
++               trial(pass)%metric(:, :) = MATMUL(interp, TRANSPOSE(dual))
++               trial(pass)%metric(:, :) = 0.5_dp*(trial(pass)%metric + TRANSPOSE(trial(pass)%metric))
++               WRITE (*, *) 'RADIAL_TRIAL', pass, n, k, residual, budget
++               DEALLOCATE (interp, dual, diff)
++               EXIT
++            END IF
++            DEALLOCATE (interp, diff)
++         END DO
++         IF (.NOT. ALLOCATED(trial(pass)%pick)) ERROR STOP 'no reduced rank'
+       END DO
+-      IF (allocated(channel%pick)) WRITE(*,*) "RADIAL_PICK", kmax, size(channel%pick)
++      ! Propagate the SVD choice, even when the direct QR gives a smaller rank.
++      channel = trial(2)
++      WRITE (*, *) 'RADIAL_PICK', 2, SIZE(channel%pick)
++      WRITE (*, *) 'RADIAL_QR_SET', trial(1)%pick
++      WRITE (*, *) 'RADIAL_SET', channel%pick
+    END SUBROUTINE channel_qr
+ 
+ ! **************************************************************************************************
+@@ -1091,6 +1102,32 @@
+             EXIT
+          END IF
+       END DO
++      IF (ALLOCATED(plan%channels)) THEN
++         BLOCK
++            LOGICAL :: used(rank)
++            INTEGER :: renumber(rank), kept
++            used(:) = .FALSE.
++            DO l = 0, nl - 1
++               used(plan%channels(l)%pick) = .TRUE.
++            END DO
++            ! Keep the old grid for the moment test. Only the dense channel
++            ! contraction uses the compacted node list and renumbered indices.
++            kept = 0
++            DO i = 1, rank
++               IF (.NOT. used(i)) CYCLE
++               kept = kept + 1
++               renumber(i) = kept
++               plan%nodes(kept) = plan%nodes(i)
++               plan%metric(kept, :) = plan%metric(i, :)
++            END DO
++            DO l = 0, nl - 1
++               plan%channels(l)%pick(:) = renumber(plan%channels(l)%pick)
++            END DO
++            plan%nodes = plan%nodes(:kept)
++            plan%metric = plan%metric(:kept, :)
++            WRITE (*, *) 'RADIAL_USED', kept
++         END BLOCK
++      END IF
+       END DO
+    END SUBROUTINE ecp_compress
+ 

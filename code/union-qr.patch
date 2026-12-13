@@ -1,0 +1,17 @@
+diff --git a/src/pseudopotentials/semilocal_ecp.F b/src/pseudopotentials/semilocal_ecp.F
+--- a/src/pseudopotentials/semilocal_ecp.F
++++ b/src/pseudopotentials/semilocal_ecp.F
+@@ -921,10 +921,9 @@
+          END DO
+          IF (.NOT. ALLOCATED(trial(pass)%pick)) ERROR STOP 'no reduced rank'
+       END DO
+-      ! Propagate the SVD choice, even when the direct QR gives a smaller rank.
+-      channel = trial(2)
+-      WRITE (*, *) 'RADIAL_PICK', 2, SIZE(channel%pick)
+-      WRITE (*, *) 'RADIAL_QR_SET', trial(1)%pick
++      ! Evaluate the direct QR choice on the union of its selected nodes.
++      channel = trial(1)
++      WRITE (*, *) 'RADIAL_PICK', 1, SIZE(channel%pick)
+       WRITE (*, *) 'RADIAL_SET', channel%pick
+    END SUBROUTINE channel_qr
+ 
