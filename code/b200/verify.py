@@ -3,12 +3,14 @@
 import csv
 import hashlib
 import json
+import runpy
 from itertools import product
 from math import isclose, isfinite
 from pathlib import Path
 from statistics import median
 
 ROOT = Path(__file__).resolve().parents[2]
+BASIS = runpy.run_path(str(ROOT / "code/basis.py"))["measurement_digest"]()
 SIZES = {"rn36": 36, "rncompact": 36, "rn64": 64, "rn100": 100, "sbh64": 256}
 MODES = ("fp64", "tf32x3", "bits56")
 
@@ -34,7 +36,7 @@ def validate(row):
         inp = inp.replace(b"SCF_GUESS RESTART", b"SCF_GUESS ATOMIC")
         require(row["restart"] == "ATOMIC", case)
     require(row["input"] == digest(inp), case + " input")
-    require(row["basis"] == digest((ROOT / "inputs/ECP_BASIS_POT").read_bytes()), case)
+    require(row["basis"] == BASIS, case)
     require(row["cpu"] == "[16, 17, 18, 19]" and row["other_pids"] == "[]", case)
     require(row["status"] == "0" and int(row["gpu_samples"]) > 0, case)
     if row["mode"] != "stock":

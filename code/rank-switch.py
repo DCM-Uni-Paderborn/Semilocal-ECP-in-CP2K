@@ -100,7 +100,7 @@ def verify():
         jump = max(abs(b[c] - a[c]) for a, b in zip(errors, errors[1:]) for c in FORCES)
         drift = max(abs(e["drift_k"]) for e in errors)
         peak = max(abs(r["drift_k"]) for r in series)
-        maxima[mode] = energy, force, jump
+        maxima[mode] = energy, force, jump, drift
         require(round(peak, 8) == D("7.46e-6"), (mode, peak))
         require(sum(int(r["scf"]) for r in series) == 283, (mode, "SCF count"))
         print(
@@ -112,7 +112,10 @@ def verify():
     # Compare maxima over the two switch orders and the two fixed selections.
     switched = [max(a, b) for a, b in zip(maxima["up"], maxima["down"])]
     fixed_jump = max(maxima["short"][2], maxima["long"][2])
-    require([f"{v:.2E}" for v in switched] == ["1.31E-13", "3.46E-14", "4.30E-14"], switched)
+    fixed_drift = max(maxima["short"][3], maxima["long"][3])
+    require(round(switched[3] * D("1e9"), 1) == D("13.5"), "alternating energy error (nK)")
+    require(round(fixed_drift * D("1e9"), 1) == D("7.3"), "fixed energy error (nK)")
+    require([f"{v:.2E}" for v in switched[:3]] == ["1.31E-13", "3.46E-14", "4.30E-14"], switched)
     require(f"{fixed_jump:.2E}" == "5.00E-14", fixed_jump)
 
     # CP2K's conversion factor (src/common/physcon.F). The force is -dE/dz.

@@ -1,6 +1,6 @@
 # Semilocal effective core potentials in CP2K
 
-Companion material for Thomas D. Kühne, *Reusing Gaussian projections for
+Companion material for Thomas D. Kühne and RTChou67, *Reusing Gaussian projections for
 semilocal effective core potentials and their analytical forces in periodic
 systems*. This repository contains the implementation, inputs, validation
 scripts and numerical results.
@@ -12,25 +12,27 @@ standard library. It checks the paired timing inputs by SHA-256, checks restart
 consistency within each paired comparison, recomputes median times and
 peak memory, checks the seven placement decisions, and verifies the
 relativistic error bounds, radial compression timings, CPU and H100 results,
-and finite-difference forces and stress.
+and finite-difference forces and stress. See [figure data](#figure-data) for the numerical plotting tables.
 
 | Paper result | Records |
 | --- | --- |
 | Table 1, contracted libecpint vs center-wise CP2K | [8 to 32 molecules and Rn36](data/cpu/small), [64 molecules](data/cpu/large) |
 | Table 2, same H100 node and same non-ECP settings | [Host vs device](data/h100/placement) |
-| Table 3, B200 arithmetic and Rn100 profiles | [Measurement protocol](#b200-arithmetic-table-3), [calculations](data/b200/records.csv), [kernels](data/b200/kernels.csv) |
+| Table S1 (Section S3), B200 arithmetic and Rn100 profiles | [Measurement protocol](#b200-arithmetic-table-s1), [calculations](data/b200/records.csv), [kernels](data/b200/kernels.csv) |
 | Centered overlap and off-center derivatives | [Unit-test errors](data/units.csv) |
-| Figure 1, device selection | [Calibration](data/h100/calibration), [test](data/h100/selection) |
+| Figure 1, potential speedups and wall-time savings | [CPU](data/cpu/small/runs.csv), [CPU, 64 molecules](data/cpu/large/runs.csv), [H100](data/h100/placement/runs.csv) |
+| Figure 2, dense radial rules | [Rn2 time series](data/rank-switch.csv), [protocol](#changing-the-dense-radial-rule) |
+| Figure 3, device selection | [Calibration](data/h100/calibration), [test](data/h100/selection) |
 | Primitive libgrpp and libecpint interfaces, 256 atoms | [Potential times](data/comparison.csv) |
 | Cold starts against libgrpp | [Center-wise](data/cold.csv), [contracted](data/contracted.csv) |
-| Microcanonical ICl and precision | [100 fs trajectory summary](data/nve100.csv), [rounded factors](data/precision.csv) |
-| Relativistic checks | [Matrix elements](data/operators.csv), [energies and forces](data/molecules.csv) |
+| Microcanonical ICl and Section S3 rounding control | [100 fs trajectory summary](data/nve100.csv), [rounded factors](data/precision.csv) |
+| Section S1, relativistic checks | [Matrix elements](data/operators.csv), [energies and forces](data/molecules.csv) |
 | Radial compression with pivoted QR | [Rn100](data/qr.csv), [paired test](#radial-compression) |
 | Channel ranks and microcanonical Rn2 | [Prefix scan](data/rn-prefix.csv), [QR and SVD selections](data/rn-spectral.csv), [trajectories](data/rn-nve.csv), [protocol](#channel-ranks-and-dynamics) |
 | Reusing a radial rule | [Single geometries](data/rule-timings.csv), [Rn2 trajectories](data/rule-md.csv), [lookup trace](data/rule-trace.txt), [protocol](#reusing-a-radial-rule) |
 | Changing the dense radial rule | [Rn2 forces, energies and ranks](data/rank-switch.csv), [protocol](#changing-the-dense-radial-rule) |
-| Fixed-geometry matrix retention on B200 | [Rn100](data/b200/retention.csv), [protocol](#matrix-retention) |
-| Relativistic UPF including core response | [BrCl](data/upf.csv), [inputs](upf) |
+| Section S4, fixed-geometry matrix retention on B200 | [Rn100](data/b200/retention.csv), [protocol](#matrix-retention) |
+| Section S2, relativistic UPF including core response | [BrCl](data/upf.csv), [inputs](upf) |
 | CP2K regression tests | [Individual checks](data/regressions.csv) |
 
 Times in seconds. `ppl` is the sum of the matrix and force timers, including
@@ -40,6 +42,56 @@ sampled every 100 ms on H100 and every 10 ms on B200, both in MiB.
 Source and reference fields in accuracy records identify
 runs, not paths to distributed output logs. The wave functions and full
 logs are not distributed.
+
+## Figure data
+
+[figures.py](code/figures.py) prints the numeric plot tables on standard output.
+Use Python 3.9 or later. No third-party packages are needed.
+
+```sh
+python3 code/figures.py --table performance
+python3 code/figures.py --table stability
+python3 code/figures.py --table placement
+```
+
+The manuscript reads these tables as `performance.dat`, `stability.dat`
+and `placement.dat`, respectively. To compare all coordinates with the
+typesetting inputs, run `python3 code/figures.py --check /path/to/figure-tables`.
+The manuscript and Supporting Information sources are maintained separately.
+
+* Figure 1 uses the three runs per mode underlying Tables 1 and 2. The rows
+  represent 8, 16, 32 and 64 SbH3 molecules, then 36 Rn atoms. Each series
+  compares medians within a single platform: contracted vs center-wise on
+  the CPU and host vs offload on the H100 node. Speedup is the reference
+  potential time divided by the new potential time. The percentage wall-time
+  saving is 100 times one minus the new-to-reference ratio.
+* Figure 2 uses the 49 geometries in each of the five 24 fs trajectories,
+  not the separate 120 fs fixed-selection test. Panel (a) is the signed
+  change in total energy per atom divided by the Boltzmann constant (microkelvin).
+  Panel (b) shows absolute deviations from that curve (nanokelvin). Panel (c)
+  compares successive force increments with the reference in units of
+  1e-14 hartree/bohr, taking the maximum over six components **after**
+  subtraction. No increment exists at step zero. Panels (b) and (c) report
+  maxima separately over two fixed rules and two switching orders at each step.
+* Figure 3 uses the work score in millions and the ratio of host to device
+  median potential times for the seven selection cases. The training data
+  only determine the threshold.
+
+## Basis and potential provenance
+
+[ECP_BASIS_POT](inputs/ECP_BASIS_POT) combines Stuttgart RLC for Rn,
+def2-SVP for Sb and H, and LANL2DZ for Cl and I. The Rn orbital basis
+and 78-electron core potential correspond to
+[Küchle et al. (1991)](https://doi.org/10.1080/00268979100102941).
+[ECP_FG](inputs/ECP_FG) adds one f and one g shell on Sb for
+[sbhfg](inputs/sbhfg.inp). The previous CRENBL label was a header error.
+No numerical data changed.
+
+The archived B200 and radial-rule records preserve the SHA-256 of the file
+as originally measured. [basis.py](code/basis.py) restores only the original
+comment block in memory to verify those hashes. For a byte-identical input,
+`python3 code/basis.py` emits the historical file on standard output.
+The corrected file works directly for calculations.
 
 ## Scalar benchmarks
 
@@ -302,7 +354,7 @@ at equal step indices, including differences of successive force errors.
 Both mixed central differences use the uncompressed analytical force at the
 central geometry for comparison.
 
-## B200 arithmetic (Table 3)
+## B200 arithmetic (Table S1)
 
 The [inputs](inputs) are `rn36`, `rncompact`, `rn64`, `rn100` and
 `sbh64`. Use `ECP_BASIS_POT`. The first two cells have the same number
@@ -371,7 +423,7 @@ nanoseconds by kernel name (first 110 characters). The
 `ECP products` ranges on the issuing thread, not with concurrent
 work on other streams. Each Rn100 trace contains 150 such ranges across
 four threads for 100 centers. Software tracing was used. The kernel sums
-include concurrency and are not wall times. No profiled runs enter Table 3.
+include concurrency and are not wall times. No profiled runs enter Table S1.
 
 ## Matrix retention
 

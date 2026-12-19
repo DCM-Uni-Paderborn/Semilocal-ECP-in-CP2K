@@ -176,7 +176,7 @@ def verify_rule_reuse():
         ("rn150", "B200"): ("0.856", "0.841", "8.769", "8.765", "1.703"),
     }
     starts = {}
-    basis = hashlib.sha256((root / "inputs/ECP_BASIS_POT").read_bytes()).hexdigest()
+    basis = runpy.run_path(str(root / "code/basis.py"))["measurement_digest"]()
     for (system, platform), targets in expected.items():
         inp = hashlib.sha256((root / "inputs" / inputs[system]).read_bytes()).hexdigest()
         potential, total = [], []

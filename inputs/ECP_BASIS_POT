@@ -3,10 +3,8 @@
 # Version v0.9.1
 # https://www.basissetexchange.org
 #----------------------------------------------------------------------
-#   Basis set: CRENBL
-# Description: CRENBL designed for use with small core potentials
-#        Role: orbital
-#     Version: 0  (Data from the Original Basis Set Exchange)
+# Combined CP2K input: Stuttgart RLC (Rn), def2-SVP (Sb, H), LANL2DZ (Cl, I).
+# Rn basis and 78-electron ECP: Küchle et al., doi:10.1080/00268979100102941.
 #----------------------------------------------------------------------
 
 # Radon Stuttgart RLC (4s,4p,1d) -> [2s,2p,1d]
