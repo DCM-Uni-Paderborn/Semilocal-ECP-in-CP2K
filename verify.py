@@ -214,5 +214,5 @@ def verify_rule_reuse():
 
 verify_rule_reuse()
 runpy.run_path(str(root / "code/b200/verify.py"), run_name="__main__")
-for script in ("radial.py", "b200/retention.py"):
+for script in ("radial.py", "rank-switch.py", "b200/retention.py"):
     subprocess.run([sys.executable, "-B", str(root / "code" / script)], check=True)

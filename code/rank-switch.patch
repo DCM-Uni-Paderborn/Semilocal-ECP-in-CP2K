@@ -1,0 +1,71 @@
+diff --git a/src/pseudopotentials/semilocal_ecp.F b/src/pseudopotentials/semilocal_ecp.F
+index 3e108672ca..8372eebfb8 100644
+--- a/src/pseudopotentials/semilocal_ecp.F
++++ b/src/pseudopotentials/semilocal_ecp.F
+@@ -1013,9 +1013,12 @@ CONTAINS
+       REAL(dp), INTENT(IN), OPTIONAL                     :: tolerance, columns
+       TYPE(ecp_rule_cache), INTENT(INOUT), OPTIONAL      :: cache
+ 
++      CHARACTER(LEN=16)                                  :: mode
+       INTEGER                                            :: degree, i, info, j, l, lwork, m, n, nl, &
+                                                             nq, rank
+       INTEGER, ALLOCATABLE                               :: index_(:), pivot(:)
++      INTEGER, SAVE                                      :: calls = 0
++      LOGICAL                                            :: longer
+       REAL(dp)                                           :: a, beta, bound, eps, extent, h, limit, &
+                                                             lo, query(1), ratio, residual, tail, &
+                                                             width
+@@ -1031,6 +1034,25 @@ CONTAINS
+ #endif
+       IF (ALLOCATED(plan%nodes)) DEALLOCATE (plan%nodes, plan%metric)
+       IF (.NOT. plan%ready .OR. zmax <= 0.0_dp) RETURN
++      ! Rn2 experiment only: one kind, one matrix and one force call per geometry.
++      CALL get_environment_variable("RN_RULE", mode)
++      calls = calls + 1
++      IF (mode == "full") THEN
++         WRITE (*, '(A,1X,I0)') "RN_FULL", calls
++         RETURN
++      END IF
++      CPASSERT(PRESENT(cache))
++      longer = MOD((calls - 1)/2, 2) == 1
++      SELECT CASE (mode)
++      CASE ("short", "long")
++         longer = mode == "long"
++      CASE ("up", "down")
++         IF (mode == "down") longer = .NOT. longer
++      CASE DEFAULT
++         CPABORT("Specify RN_RULE for the Rn2 experiment")
++      END SELECT
++      ! Select afresh at every geometry, retaining the result for its forces.
++      IF (MOD(calls, 2) == 1) cache = ecp_rule_cache()
+       ! Compression has a separate error budget, relative to each channel's absolute radial mass.
+       eps = 1.0e-12_dp
+       IF (PRESENT(tolerance)) eps = tolerance
+@@ -1070,6 +1092,9 @@ CONTAINS
+                   ALLOCATE (plan%nodes, SOURCE=cache%nodes)
+                   ALLOCATE (plan%metric, SOURCE=cache%metric)
+                   IF (ALLOCATED(cache%channels)) ALLOCATE (plan%channels, SOURCE=cache%channels)
++                  CPASSERT(ALLOCATED(plan%channels))
++                  WRITE (*, '(A,*(1X,I0))') "RN_HIT", calls, SIZE(plan%nodes), &
++                     (SIZE(plan%channels(l)%pick), l=0, nl - 1)
+ #if !defined(__NO_OFFLOAD_ECP) && (defined(__OFFLOAD_CUDA) || defined(__OFFLOAD_HIP))
+                   plan%staging_rank = cache%staging_rank
+                   IF (plan%use_device .AND. ALLOCATED(plan%channels)) CALL pack_channels(plan)
+@@ -1163,6 +1188,7 @@ CONTAINS
+             END DO
+             IF (rank == initial) EXIT
+          END DO
++         IF (longer) rank = initial
+          DO trial = 1, 2
+             ! R11^{-1} R12 interpolates weighted columns. Contract R12 with
+             ! the signed channel weights first, then solve the small system.
+@@ -1211,6 +1237,9 @@ CONTAINS
+       ! For angular momentum l, only powers l,l+2,... occur. Their envelope
+       ! is the square root of the corresponding Gaussian product moment.
+       CALL select_channels(plan, moments, pivot(:rank), (eps - residual)*mass, work, width)
++      CPASSERT(ALLOCATED(plan%channels))
++      WRITE (*, '(A,*(1X,I0))') "RN_RULE", calls, rank, SIZE(plan%nodes), &
++         (SIZE(plan%channels(l)%pick), l=0, nl - 1)
+ #if !defined(__NO_OFFLOAD_ECP) && (defined(__OFFLOAD_CUDA) || defined(__OFFLOAD_HIP))
+       IF (plan%use_device .AND. ALLOCATED(plan%channels)) CALL pack_channels(plan)
+ #endif

@@ -25,6 +25,11 @@
   "qe": "7.5",
   "upf_cuda": "13.2",
   "qr_cuda": "13.2",
+  "rank_switch": {
+    "cp2k_base": "5d32f16994da080ca66b452a7aafcd5c75b98411",
+    "module_after_patch_sha256": "013e7114011cc9c8de99b897688d157562b3f1ef04a117415343f4b8dbae8787",
+    "cpu": "GNU Fortran 15.2.0, Open MPI 5.0.10, OpenBLAS 0.3.33"
+  },
   "radial_reuse": {
     "cp2k_base": "015871f356f9d2cf0d41055a45454472d0fd035c",
     "adaptive_tree": "b0cff161b8f1a6c72ffdd50cd8fe37bb3e536f6e",

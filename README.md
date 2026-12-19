@@ -28,6 +28,7 @@ and finite-difference forces and stress.
 | Radial compression with pivoted QR | [Rn100](data/qr.csv), [paired test](#radial-compression) |
 | Channel ranks and microcanonical Rn2 | [Prefix scan](data/rn-prefix.csv), [QR and SVD selections](data/rn-spectral.csv), [trajectories](data/rn-nve.csv), [protocol](#channel-ranks-and-dynamics) |
 | Reusing a radial rule | [Single geometries](data/rule-timings.csv), [Rn2 trajectories](data/rule-md.csv), [lookup trace](data/rule-trace.txt), [protocol](#reusing-a-radial-rule) |
+| Changing the dense radial rule | [Rn2 forces, energies and ranks](data/rank-switch.csv), [protocol](#changing-the-dense-radial-rule) |
 | Fixed-geometry matrix retention on B200 | [Rn100](data/b200/retention.csv), [protocol](#matrix-retention) |
 | Relativistic UPF including core response | [BrCl](data/upf.csv), [inputs](upf) |
 | CP2K regression tests | [Individual checks](data/regressions.csv) |
@@ -264,6 +265,42 @@ in each fresh run directory.
    on top of **retain**, rebuild and repeat the short trajectory.
    The [trace](data/rule-trace.txt) gives the operation, number of nodes
    and allocation flag for the channel couplings, in output order.
+
+## Changing the dense radial rule
+
+Use the unmodified CP2K revision at `rank_switch.cp2k_base` in
+[versions.json](versions.json) and apply only [rank-switch.patch](code/rank-switch.patch)
+with `git apply`. Check the SHA-256 of `src/pseudopotentials/semilocal_ecp.F`
+against `module_after_patch_sha256`. Build a Release CPU executable with MPI,
+OpenMP, OpenBLAS, ScaLAPACK and FFTW3. Run a single rank with two OpenMP
+threads and one BLAS thread. Use a fresh directory per run with
+[ECP_BASIS_POT](inputs/ECP_BASIS_POT) and no restart.
+
+The diagnostic assumes one Rn kind and two calls per geometry. It discards
+the cached rule before the matrix build, then records the cache hit and
+the five ranks for the forces. The dense products, common residual check,
+channel error budgets and cost tests are unchanged. The two common rules
+use the shorter accepted QR prefix and the initial diagonal estimate,
+respectively. The channel ranks follow from CP2K's triangular-tail estimate
+and final residual test, not the earlier exhaustive scan.
+
+* Run [rn-rule-md.inp](inputs/rn-rule-md.inp) with `RN_RULE` set to
+  `full` (original panels), `short`, `long`, `up` (short first, alternating)
+  and `down` (long first, alternating). Name the directories `md-full`,
+  `md-short`, `md-long`, `md-up` and `md-down`.
+* Run [rn-switch.inp](inputs/rn-switch.inp) for each of `full`, `short` and
+  `long`. Use the input unchanged for `zero`. For `minus` and `plus`, replace
+  only the second Rn z coordinate (4.70000 angstrom) by 4.69990 and 4.70010,
+  respectively. Name the directories `minus-full`, `zero-full`, etc.
+
+Redirect standard output to `run.log` in each directory. From this repository,
+`python3 code/rank-switch.py /path/to/parent` prints the [records](data/rank-switch.csv).
+The collector checks both calls and stores their common ranks once. Step zero
+is the initial evaluation. Energies are in hartree, forces in hartree/bohr
+and signed energy changes per atom in K. The verifier compares trajectories
+at equal step indices, including differences of successive force errors.
+Both mixed central differences use the uncompressed analytical force at the
+central geometry for comparison.
 
 ## B200 arithmetic (Table 3)
 
