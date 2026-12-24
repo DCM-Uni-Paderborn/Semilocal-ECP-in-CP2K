@@ -1,6 +1,6 @@
 # Semilocal effective core potentials in CP2K
 
-Companion material for Thomas D. Kühne and RTChou67, *Reusing Gaussian projections for
+Companion material for Thomas D. Kühne and Chengze Zhou, *Reusing Gaussian projections for
 semilocal effective core potentials and their analytical forces in periodic
 systems*. This repository contains the implementation, inputs, validation
 scripts and numerical results.
@@ -23,7 +23,8 @@ and finite-difference forces and stress. See [figure data](#figure-data) for the
 | Figure 1, potential speedups and wall-time savings | [CPU](data/cpu/small/runs.csv), [CPU, 64 molecules](data/cpu/large/runs.csv), [H100](data/h100/placement/runs.csv) |
 | Figure 2, dense radial rules | [Rn2 time series](data/rank-switch.csv), [protocol](#changing-the-dense-radial-rule) |
 | Figure 3, device selection | [Calibration](data/h100/calibration), [test](data/h100/selection) |
-| Primitive libgrpp and libecpint interfaces, 256 atoms | [Potential times](data/comparison.csv) |
+| Abstract and Section 4.2, 64 SbH₃ molecules | [Input](inputs/sbh64.inp), [serial primitive pairs](data/comparison.csv), [parallel contracted pairs and center-wise runs](data/cpu/large/runs.csv) |
+| Abstract and Section 4.2, 36 radon atoms vs original CP2K libgrpp | [Input](inputs/rn36.inp), [paired timings](data/cpu/rn36-libgrpp.csv), [forces](data/cpu/rn36-forces.csv) |
 | Cold starts against libgrpp | [Center-wise](data/cold.csv), [contracted](data/contracted.csv) |
 | Microcanonical ICl and Section S3 rounding control | [100 fs trajectory summary](data/nve100.csv), [rounded factors](data/precision.csv) |
 | Section S1, relativistic checks | [Matrix elements](data/operators.csv), [energies and forces](data/molecules.csv) |
@@ -131,6 +132,25 @@ and run [the linker](code/primitive/bridge_link.py). The
 [bridge](code/primitive/ecpint_bridge.cpp) replaces only the primitive
 type-2 integral call. Use this binary for the ICl trajectory and the
 primitive 256-atom control, not Table 1.
+
+For 64 SbH₃ molecules, divide the libgrpp medians in `data/comparison.csv`
+by the center-wise medians (method `gaunt`) in `data/cpu/large/summary.csv`.
+This gives 550× for the potential and 9.8× overall. The serial loop in the
+original CP2K implementation operates on primitive pairs. The parallel
+libecpint control in Table 1 operates on contracted shells.
+
+The abstract and Section 4.2 report a separate pair of [Rn36](inputs/rn36.inp) runs on
+the same eight Xeon Gold 6148 cores. Run the unmodified libgrpp control
+first and the scalar patch second with identical restart files and two SCF
+iterations each. The basis hash uses the historical header described above.
+Divide the libgrpp sum of `build_core_ppl` and `build_core_ppl_forces`
+(maximum total times) by the corresponding center-wise sum. Use the same
+ratio of externally measured process times for the overall speedup.
+The speedups for this one pair are about 8,000× and 400×, respectively.
+The largest absolute difference across the 108 Cartesian force components
+is 2.393 × 10⁻¹⁴ hartree/bohr. Neither run enters the three-run medians in
+Table 1 or Figure 1. The 4.1× potential speedup and 14% wall-time reduction
+for Rn36 use the parallel libecpint control in `data/cpu/small`.
 
 The scalar patch includes the input parameters of `semilocal_ecp_unittest`.
 Build and run that executable on CPU and GPU to obtain the five overlap

@@ -54,9 +54,64 @@ for group in ("cpu/small", "cpu/large", "h100/placement", "h100/calibration", "h
             require(choice == winner == rec["choice"], key)
     require(not by_method, list(by_method))
 
-primitive = {r["method"]: float(r["ppl"]) for r in rows("comparison.csv") if r["case"] == "sbh64"}
-require(round(primitive["libgrpp"], 1) == 395.3, "primitive libgrpp time")
-require(round(primitive["libecpint"], 2) == 19.16, "primitive libecpint time")
+primitive = {r["method"]: r for r in rows("comparison.csv") if r["case"] == "sbh64"}
+require(round(float(primitive["libgrpp"]["ppl"]), 1) == 395.3, "primitive libgrpp time")
+require(round(float(primitive["libecpint"]["ppl"]), 2) == 19.16, "primitive libecpint time")
+
+# The main CPU series uses ratios of independently verified three-run medians.
+cpu = {
+    (r["case"], r["method"]): r
+    for group in ("small", "large")
+    for r in rows(f"cpu/{group}/summary.csv")
+}
+offload = {(r["case"], r["method"]): float(r["ppl"]) for r in rows("h100/placement/summary.csv")}
+for key, cpu_ratio, gpu_ratio in (
+    ("sbh8", 1.36, 0.93),
+    ("sbh16", 1.43, 1.22),
+    ("sbh32", 1.42, 1.44),
+    ("sbh64", 1.42, 1.58),
+    ("rn36", 4.10, 5.08),
+):
+    before, after = cpu[key, "contracted"], cpu[key, "gaunt"]
+    speedup = float(before["ppl"]) / float(after["ppl"])
+    saving = 100 * (1 - float(after["wall"]) / float(before["wall"]))
+    host_to_device = offload[key, "cpu"] / offload[key, "cuda"]
+    require(round(speedup, 2) == cpu_ratio, key + " vs contracted libecpint")
+    require(round(host_to_device, 2) == gpu_ratio, key + " H100 vs host")
+    if key == "rn36":
+        require(round(saving, 1) == 13.9, "Rn36 wall-time reduction")
+    print(key, "vs contracted libecpint", round(speedup, 2), "wall saving (%)", round(saving, 2),
+          "H100 vs host", round(host_to_device, 2))
+for column, digits, expected in (("ppl", 0, 550), ("wall", 1, 9.8)):
+    ratio = float(primitive["libgrpp"][column]) / float(cpu["sbh64", "gaunt"][column])
+    require(round(ratio, digits) == expected, "SbH3 vs libgrpp " + column)
+    print("sbh64 vs libgrpp", column, "speedup", round(ratio, 2))
+
+# One additional matched pair, independent of the three-run libecpint medians.
+original, center = rows("cpu/rn36-libgrpp.csv")
+require((original["method"], center["method"]) == ("libgrpp", "center_wise"), "Rn36 methods")
+require(original["restart_sha256"] == center["restart_sha256"] != "", "Rn36 restart")
+energy_difference = abs(Decimal(original["energy_ha"]) - Decimal(center["energy_ha"]))
+require(energy_difference == Decimal("1.706e-12"), "Rn36 energy agreement")
+rn_input = hashlib.sha256((root / "inputs/rn36.inp").read_bytes()).hexdigest()
+rn_basis = runpy.run_path(str(root / "code/basis.py"))["measurement_digest"]()
+for rec in (original, center):
+    require(rec["input_sha256"] == rn_input and rec["basis_potential_sha256"] == rn_basis, "Rn36 input")
+    require(rec["scf_steps"] == "2", "Rn36 SCF steps")
+    rec["ppl"] = Decimal(rec["build_core_ppl_s"]) + Decimal(rec["build_core_ppl_forces_s"])
+for column, digits, reported in (("ppl", -2, 8000), ("wall_s", 0, 400)):
+    ratio = Decimal(original[column]) / Decimal(center[column])
+    require(round(ratio, digits) == reported, "Rn36 " + column)
+    print("Rn36 vs libgrpp", column, "speedup", round(ratio, 2))
+rn_forces = rows("cpu/rn36-forces.csv")
+require([int(r["atom"]) for r in rn_forces] == list(range(1, 37)), "Rn36 atom order")
+rn_error = max(
+    abs(Decimal(r["libgrpp_" + axis]) - Decimal(r["center_wise_" + axis]))
+    for r in rn_forces for axis in "xyz"
+)
+require(rn_error == Decimal("2.393e-14"), "Rn36 force agreement")
+print("Rn36 vs libgrpp maximum force error (Ha/bohr)", rn_error)
+
 trajectory = {r["method"]: r for r in rows("nve100.csv")}
 for method in ("gaunt", "libecpint"):
     r = trajectory[method]
