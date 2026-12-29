@@ -1,6 +1,7 @@
 """Recompute the reported medians and validation bounds. Python 3.9+, no dependencies."""
 import csv
 import hashlib
+import json
 from decimal import Decimal
 from math import isclose, isfinite
 from pathlib import Path
@@ -21,6 +22,10 @@ def require(condition, label):
     if not condition:
         raise ValueError(label)
 
+
+radial = json.loads((root / "versions.json").read_text())["radial_reuse"]
+bundle = (root / "code/radial-base.bundle").read_bytes()
+require(hashlib.sha256(bundle).hexdigest() == radial["bundle_sha256"], "radial base bundle")
 
 for group in ("cpu/small", "cpu/large", "h100/placement", "h100/calibration", "h100/selection"):
     by_method = {}

@@ -2,3 +2,4 @@
 inputs/** -text -whitespace
 data/**/*.csv -text -whitespace
 code/*.patch -text -whitespace
+code/*.bundle binary

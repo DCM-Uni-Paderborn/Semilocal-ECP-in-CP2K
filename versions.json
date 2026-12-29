@@ -31,9 +31,12 @@
     "cpu": "GNU Fortran 15.2.0, Open MPI 5.0.10, OpenBLAS 0.3.33"
   },
   "radial_reuse": {
+    "cp2k_parent": "a69664a6cc1456972041a1bfc63af32e7e3576f4",
+    "bundle_sha256": "76c0fec984dd839dd0519655ba3272dfa19ef07161a19506af177a297946a73a",
     "cp2k_base": "015871f356f9d2cf0d41055a45454472d0fd035c",
     "adaptive_tree": "b0cff161b8f1a6c72ffdd50cd8fe37bb3e536f6e",
     "retained_tree": "98cdbe2a11ba780fff36f933eaa270d4b3b4f0c8",
+    "trace_tree": "c5aba9ab14025a2a81dc5c77f245e3cbb9309512",
     "cpu": "GCC 14.3.0, OpenMPI 5.0.8, OpenBLAS 0.3.30",
     "gpu": "CUDA 13.5"
   }

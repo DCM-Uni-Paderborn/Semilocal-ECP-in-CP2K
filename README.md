@@ -5,6 +5,9 @@ semilocal effective core potentials and their analytical forces in periodic
 systems*. This repository contains the implementation, inputs, validation
 scripts and numerical results.
 
+For the version used in the paper, cite [release 1.0.0](https://github.com/DCM-Uni-Paderborn/Semilocal-ECP-in-CP2K/releases/tag/v1.0.0).
+Machine-readable citation details are in [CITATION.cff](CITATION.cff).
+
 ## Check the results
 
 Run `python3 verify.py` from this directory. The script uses the Python
@@ -300,9 +303,27 @@ to the common pivot sequence and the two selection methods tested.
 ## Reusing a radial rule
 
 This experiment uses a later native implementation, independent of the
-patches above. Fetch [CP2K PR 6971](https://github.com/cp2k/cp2k/pull/6971)
-with `git fetch https://github.com/cp2k/cp2k.git refs/pull/6971/head`.
-Check out the exact `radial_reuse.cp2k_base` in [versions.json](versions.json).
+patches above. The [incremental Git bundle](code/radial-base.bundle)
+preserves the exact CP2K commit used in these runs, including its original
+authorship. It requires only the public parent commit, not a pull request
+branch. The bundled CP2K changes retain their upstream copyright and
+[license](code/CP2K-LICENSE) (GPL-2.0-or-later).
+
+Run the following from the root of this data release with Git installed.
+Use a new directory for the CP2K checkout. The first fetch is the only
+step that needs network access. The parent and bundle checksum are also
+recorded under `radial_reuse` in [versions.json](versions.json).
+
+```sh
+data="$PWD"
+git init ../cp2k-radial
+cd ../cp2k-radial
+git fetch --depth=1 --no-tags https://github.com/cp2k/cp2k.git a69664a6cc1456972041a1bfc63af32e7e3576f4
+git bundle verify "$data/code/radial-base.bundle"
+git fetch --no-tags "$data/code/radial-base.bundle" refs/heads/radial-base
+git switch --detach 015871f356f9d2cf0d41055a45454472d0fd035c
+```
+
 Build `cp2k.psmp` for the CPU and, separately, with CUDA for SM 100.
 Keep the builds separate. Use the same libraries and options within each
 pair, with one MPI rank and one BLAS thread. Put [ECP_BASIS_POT](inputs/ECP_BASIS_POT)
@@ -334,7 +355,7 @@ in each fresh run directory.
    the initial force evaluation. The 240-step series uses different
    initial conditions and is not the reference for this comparison.
 4. Only for the diagnostic, apply [rule-trace.patch](code/rule-trace.patch)
-   on top of **retain**, rebuild and repeat the short trajectory.
+   on top of **retain** (`trace_tree`), rebuild and repeat the short trajectory.
    The [trace](data/rule-trace.txt) gives the operation, number of nodes
    and allocation flag for the channel couplings, in output order.
 
